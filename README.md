@@ -4,6 +4,7 @@ Créer un eBook complet avec l'IA, directement dans le navigateur.
 
 - Assistant : sujet, idées de titres, nombre de pages, langue, ton, design, consignes.
 - L'IA écrit le plan, l'introduction, les chapitres et la conclusion.
+- Relecture automatique : après chaque partie, l'IA relit et corrige (fautes, langue, répétitions, infos douteuses, consignes), puis vérifie la structure du livre entier. Bouton « Relire et corriger tout le livre » dans l'éditeur, avec un rapport.
 - Photos libres de droits ajoutées automatiquement (Wikimedia Commons, Openverse), avec une page de crédits.
 - Éditeur de pages : textes, photos, formes, fonds, thèmes, réécriture par l'IA, annuler/rétablir.
 - Exports : PDF, EPUB, PNG, maquette 3D du livre, sauvegarde du projet.

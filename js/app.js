@@ -1,7 +1,7 @@
 import { listProjects, getProject, saveProject, deleteProject, uid, getSettings, setSettings, hasAI } from './store.js';
 import { THEMES, theme, searchPhotos, urlToDataURL } from './themes.js';
 import { renderPage, buildBook, blankProject, esc, L } from './layout.js';
-import { suggestTitles, makeOutline, writeIntro, writeChapter, writeConclusion, testAI, LANGS } from './ai.js';
+import { suggestTitles, makeOutline, writeIntro, writeChapter, writeConclusion, testAI, LANGS, reviewPart, reviewStructure, cleanParas, cleanSections } from './ai.js';
 import { openEditor } from './editor.js';
 import { exportJSON } from './export.js';
 import { toast, busy } from './ui.js';
@@ -213,7 +213,8 @@ function wizard(templates) {
           <label class="f">Directives des chapitres</label><textarea class="in" id="d2" placeholder="Ex : se concentrer sur des exemples pratiques et des listes d'actions">${esc(o.chapterDir)}</textarea>
           <label class="f">Directives de conclusion</label><textarea class="in" id="d3" placeholder="Ex : appel à l'action vers mon programme, inviter à prendre un appel gratuit">${esc(o.conclusionDir)}</textarea>
         </div>
-        <div style="text-align:center;margin-top:22px"><button class="btn primary big" id="gen">✏️ Générer mon eBook</button><p class="muted" style="font-size:12px">La génération prend en général 1 à 4 minutes.</p></div>
+        <label class="row" style="margin-top:18px;gap:10px;cursor:pointer"><input type="checkbox" id="rv" ${o.review !== false ? 'checked' : ''} style="width:20px;height:20px"><span><b>Relecture automatique (conseillé)</b><br><small class="muted">Après avoir écrit chaque partie, l'IA relit tout : fautes, langue, répétitions, infos douteuses, respect de tes consignes. Puis une vérification finale du livre entier. Un peu plus long.</small></span></label>
+        <div style="text-align:center;margin-top:22px"><button class="btn primary big" id="gen">✏️ Générer mon eBook</button><p class="muted" style="font-size:12px">La génération prend en général 2 à 6 minutes.</p></div>
       </div></div>`;
     bindHead(step1); bindThemes(preview);
     const gos = m.querySelector('#gos'); if (gos) gos.onclick = close;
@@ -232,7 +233,7 @@ function wizard(templates) {
       } catch (e) { box.innerHTML = ''; toast(e.message, true); }
     };
     m.querySelector('#gen').onclick = () => {
-      Object.assign(o, { subject: sj.value.trim(), audience: m.querySelector('#au').value.trim(), author: m.querySelector('#an').value.trim(), introDir: m.querySelector('#d1').value.trim(), chapterDir: m.querySelector('#d2').value.trim(), conclusionDir: m.querySelector('#d3').value.trim() });
+      Object.assign(o, { subject: sj.value.trim(), audience: m.querySelector('#au').value.trim(), author: m.querySelector('#an').value.trim(), introDir: m.querySelector('#d1').value.trim(), chapterDir: m.querySelector('#d2').value.trim(), conclusionDir: m.querySelector('#d3').value.trim(), review: m.querySelector('#rv').checked });
       if (!o.subject) return toast('Écris le sujet de ton eBook.', true);
       if (!hasAI()) return toast('Ajoute ta clé IA dans Réglages IA.', true);
       generate(o, m, close, stepAI);
@@ -244,7 +245,8 @@ function wizard(templates) {
 
 async function generate(o, m, close, back) {
   const opt = PAGE_OPTS[o.pages];
-  const steps = ['Plan du livre', 'Introduction', ...Array.from({ length: opt.chapters }, (_, i) => `Chapitre ${i + 1}`), 'Conclusion', 'Photos', 'Mise en page'];
+  const rv = o.review !== false, plus = rv ? ' (écriture + relecture)' : '';
+  const steps = ['Plan du livre', 'Introduction' + plus, ...Array.from({ length: opt.chapters }, (_, i) => `Chapitre ${i + 1}` + plus), 'Conclusion' + plus, 'Vérification finale du livre', 'Photos', 'Mise en page'];
   m.innerHTML = `<header><div><h2>✨ Création de ton eBook…</h2><div class="dots">Ne ferme pas cette page</div></div></header>
     <h3 id="gt" style="margin:0">${esc(o.subject)}</h3><div class="progress"><i id="gp"></i></div><ol class="steps" id="gs">${steps.map(s => `<li>${s}</li>`).join('')}</ol>`;
   const lis = m.querySelectorAll('#gs li');
@@ -260,15 +262,44 @@ async function generate(o, m, close, back) {
     mark(0, 'done');
     // les chapitres réels peuvent être moins nombreux
     for (let i = outline.chapters.length; i < opt.chapters; i++) mark(2 + i, 'done');
+    const fixes = [];
+    const check = async (label, data, dir) => {
+      if (!rv) return data;
+      const r = await reviewPart(opts, outline, label, data, dir);
+      r.fixes.forEach(f => fixes.push(label + ' : ' + f));
+      return r.data;
+    };
     mark(1, 'cur');
-    const intro = await writeIntro(opts, outline); mark(1, 'done');
+    let intro = cleanParas(await writeIntro(opts, outline));
+    intro = cleanParas(await check('Introduction', intro, o.introDir)); mark(1, 'done');
     const chapters = new Array(outline.chapters.length);
     let next = 0;
-    const worker = async () => { while (next < outline.chapters.length) { const i = next++; mark(2 + i, 'cur'); const r = await writeChapter(opts, outline, i); chapters[i] = { ...outline.chapters[i], sections: r.sections || [] }; mark(2 + i, 'done'); } };
+    const worker = async () => {
+      while (next < outline.chapters.length) {
+        const i = next++; mark(2 + i, 'cur');
+        let r = cleanSections(await writeChapter(opts, outline, i));
+        // chapitre vide ou beaucoup trop court : on le réécrit une fois
+        const words = JSON.stringify(r.sections).split(/\s+/).length;
+        if (!r.sections.length || words < opts.words * 0.45) { const r2 = cleanSections(await writeChapter(opts, outline, i)); if (JSON.stringify(r2.sections).length > JSON.stringify(r.sections).length) r = r2; }
+        if (!r.sections.length) throw new Error(`Le chapitre ${i + 1} est revenu vide. Réessaie.`);
+        r = cleanSections(await check(`Chapitre ${i + 1}`, r, o.chapterDir));
+        chapters[i] = { ...outline.chapters[i], sections: r.sections }; mark(2 + i, 'done');
+      }
+    };
     await Promise.all([worker(), worker()]);
     const ci = 2 + opt.chapters; mark(ci, 'cur');
-    const concl = await writeConclusion(opts, outline); mark(ci, 'done');
+    let concl = cleanParas(await writeConclusion(opts, outline));
+    concl = cleanParas(await check('Conclusion', concl, o.conclusionDir)); mark(ci, 'done');
+    // vérification finale : structure complète + contrôles automatiques
     mark(ci + 1, 'cur');
+    const book = { title: outline.title, subtitle: outline.subtitle, intro_title: outline.intro_title, conclusion_title: outline.conclusion_title, chapters };
+    if (rv) (await reviewStructure(opts, book)).fixes.forEach(f => fixes.push('Structure : ' + f));
+    if (!intro.paragraphs.length) throw new Error("L'introduction est vide. Réessaie.");
+    if (!concl.paragraphs.length) throw new Error('La conclusion est vide. Réessaie.');
+    Object.assign(outline, { title: book.title, subtitle: book.subtitle, intro_title: book.intro_title, conclusion_title: book.conclusion_title });
+    outline.chapters.forEach((c, i) => c.title = chapters[i].title);
+    mark(ci + 1, 'done');
+    mark(ci + 2, 'cur');
     const credits = [], used = new Set(), photos = { cover: '', chapters: [] };
     const pick = async (q, shape) => {
       try {
@@ -279,15 +310,15 @@ async function generate(o, m, close, back) {
     };
     photos.cover = await pick(outline.cover_query || o.subject, 'tall');
     for (const c of outline.chapters) photos.chapters.push(await pick(c.image_query || c.title, 'wide'));
-    mark(ci + 1, 'done'); mark(ci + 2, 'cur');
+    mark(ci + 2, 'done'); mark(ci + 3, 'cur');
     const t = theme(o.theme);
     await Promise.all([document.fonts.load(`16px "${t.body}"`), document.fonts.load(`bold 16px "${t.title}"`), document.fonts.load(`italic 16px "${t.body}"`)]).catch(() => {});
     await document.fonts.ready;
-    const project = { id: uid(), title: outline.title, subtitle: outline.subtitle, author: o.author, lang: o.lang, theme: o.theme, createdAt: Date.now(), credits, source: o, pages: [] };
+    const project = { id: uid(), title: outline.title, subtitle: outline.subtitle, author: o.author, lang: o.lang, theme: o.theme, createdAt: Date.now(), credits, source: o, review: { on: rv, date: Date.now(), fixes }, pages: [] };
     buildBook(project, { title: outline.title, subtitle: outline.subtitle, intro_title: outline.intro_title, intro: intro.paragraphs || [], chapters, conclusion_title: outline.conclusion_title, conclusion: concl.paragraphs || [] }, photos);
     await saveProject(project);
-    mark(ci + 2, 'done');
-    close(); toast(`eBook créé : ${project.pages.length} pages ✓`);
+    mark(ci + 3, 'done');
+    close(); toast(`eBook créé : ${project.pages.length} pages ✓` + (rv ? ` · relu et vérifié (${fixes.length} corrections)` : ''));
     location.hash = '#/edit/' + project.id;
   } catch (e) {
     console.error(e);

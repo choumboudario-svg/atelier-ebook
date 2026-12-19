@@ -1,7 +1,7 @@
 import { saveProject, uid, getSettings } from './store.js';
 import { THEMES, FONTS, COLORS, theme, searchPhotos, aiImageUrl, fileToDataURL, urlToDataURL } from './themes.js';
 import { renderPage, styleEl, applyTheme, textEl, imgEl, shapeEl, newPage, chapterPage, blankTextPage, refreshCredits, W, H, FRAME, L, esc } from './layout.js';
-import { rewrite, writeFree } from './ai.js';
+import { rewrite, writeFree, proofPage } from './ai.js';
 import { exportPDF, exportEPUB, exportPNG, exportAllPNG, exportMockup, exportJSON } from './export.js';
 import { toast, busy } from './ui.js';
 
@@ -399,15 +399,52 @@ export function openEditor(root, project, { onBack, onSaveTemplate }) {
       panel.innerHTML = `<h3>Ajouter une page</h3>
         <button class="tile" data-np="text">📄 Page de texte</button><button class="tile" data-np="chapter">🔖 Page de chapitre</button>
         <button class="tile" data-np="blank">⬜ Page libre</button><button class="tile" data-np="toc">📋 Sommaire automatique</button>
+        <button class="btn primary" id="proof" style="width:100%;margin-top:8px">✅ Relire et corriger tout le livre</button>
+        ${project.review?.fixes ? `<button class="btn ghost" id="rep" style="width:100%;margin-top:8px">📋 Rapport de relecture (${project.review.fixes.length})</button>` : ''}
         <button class="btn ghost" id="cred" style="width:100%;margin:8px 0 18px">Mettre à jour les crédits photos</button>
         <h3>Toutes les pages (${project.pages.length})</h3>
         ${project.pages.map((p, i) => `<button class="tile" data-go="${p.id}">${i + 1}. ${ROLE_NAMES[p.role] || 'Page'} <small class="muted">${esc(firstText(p)).slice(0, 40)}</small></button>`).join('')}`;
       panel.querySelectorAll('[data-np]').forEach(b => b.onclick = () => { addPage(b.dataset.np); openTab('pages'); });
       panel.querySelectorAll('[data-go]').forEach(b => b.onclick = () => { st.pageId = b.dataset.go; renderAll(); scrollToPage(b.dataset.go); });
+      panel.querySelector('#proof').onclick = () => proofBook();
+      const rb = panel.querySelector('#rep'); if (rb) rb.onclick = () => showReport();
       panel.querySelector('#cred').onclick = () => { change(() => refreshCredits(project)); openTab('pages'); toast('Crédits mis à jour ✓'); };
     }
   }
   root.querySelectorAll('.tools button').forEach(b => b.onclick = () => openTab(b.dataset.tab));
+
+  /* ---------- relecture complète ---------- */
+  const PROOF_ROLES = ['body', 'free', 'title', 'subtitle', 'chaptitle', 'chapsum'];
+  async function proofBook() {
+    if (st.editing) finishEdit();
+    if (!confirm("L'IA va relire toutes les pages et corriger les fautes. Tu pourras annuler avec Ctrl+Z. On y va ?")) return;
+    const before = snap(), done = busy('Relecture…'), fixes = [];
+    let fails = 0;
+    try {
+      for (let i = 0; i < project.pages.length; i++) {
+        const p = project.pages[i], els = p.els.filter(e => e.type === 'text' && PROOF_ROLES.includes(e.role) && e.html.replace(/<[^>]+>/g, '').trim().length > 3);
+        if (!els.length) continue;
+        done.set(`Relecture de la page ${i + 1} / ${project.pages.length}…`);
+        const r = await proofPage(els.map(e => e.html), project.lang);
+        if (r.failed) fails++;
+        els.forEach((e, k) => e.html = r.items[k]);
+        r.fixes.forEach(f => fixes.push(`Page ${i + 1} : ${f}`));
+      }
+      pushUndo(before);
+      project.review = { on: true, date: Date.now(), fixes };
+      save(); renderAll(); renderCtx(); openTab('pages');
+      toast(`Relecture terminée : ${fixes.length} corrections` + (fails ? ` (${fails} page(s) non relue(s), réessaie)` : '') + ' ✓');
+      if (fixes.length) showReport();
+    } catch (e) { project.pages = JSON.parse(before); renderAll(); toast(e.message, true); } finally { done(); }
+  }
+  function showReport() {
+    const f = project.review?.fixes || [];
+    const bg = document.createElement('div'); bg.className = 'modalbg';
+    bg.innerHTML = `<div class="modal" style="max-width:640px"><header><div><h2>📋 Rapport de relecture</h2><div class="dots">${project.review?.date ? new Date(project.review.date).toLocaleString('fr-FR') : ''}</div></div><button class="btn small ghost" id="rx">✕</button></header>
+      ${f.length ? '<ol>' + f.map(x => `<li style="margin:6px 0">${esc(x)}</li>`).join('') + '</ol>' : '<p>Aucune faute trouvée ✓</p>'}</div>`;
+    document.body.appendChild(bg);
+    bg.querySelector('#rx').onclick = () => bg.remove(); bg.onclick = e => { if (e.target === bg) bg.remove(); };
+  }
 
   /* ---------- barre du haut ---------- */
   $('#back').onclick = async () => { if (st.editing) finishEdit(); clearTimeout(saveT); await saveProject(project); cleanup(); onBack(); };
