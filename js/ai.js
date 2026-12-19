@@ -28,7 +28,10 @@ export async function listGeminiModels(key) {
   const rank = n => (/flash-lite/.test(n) ? 2 : /flash/.test(n) ? 3 : /pro/.test(n) ? 1 : 0) * 100 + (/preview|exp|latest/.test(n) ? 0 : 50) + ver(n);
   return names.sort((a, b) => rank(b) - rank(a));
 }
-const isNoQuota = msg => /limit:\s*0\b/.test(msg || '');
+// « retry in 22h8m9.8s » → millisecondes
+export const retryMs = msg => { const m = /retry in\s+(?:(\d+)h)?\s*(?:(\d+)m)?\s*(?:([\d.]+)s)?/i.exec(msg || ''); if (!m || !(m[1] || m[2] || m[3])) return null; return ((+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0)) * 1000; };
+// quota du jour épuisé (ou inexistant) pour ce modèle : inutile d'attendre, on change de modèle
+export const isNoQuota = msg => /limit:\s*0\b/.test(msg || '') || /per ?day/i.test(msg || '') || (retryMs(msg) ?? 0) > 70000;
 export async function findFreeModel(key, exclude = []) {
   const tried = [];
   for (const m of (await listGeminiModels(key)).filter(n => !exclude.includes(n)).slice(0, 12)) {
@@ -54,9 +57,9 @@ async function gemini(prompt, json, s, retry = 0) {
   if (!r.ok) {
     let msg = ''; try { msg = (await r.json()).error.message; } catch {}
     // modèle inconnu ou sans quota gratuit : on en cherche un autre
-    if ((r.status === 404 || (r.status === 429 && isNoQuota(msg))) && retry < 3) { await switchModel(s); return gemini(prompt, json, s, retry + 1); }
+    if ((r.status === 404 || (r.status === 429 && isNoQuota(msg))) && retry < 8) { await switchModel(s); return gemini(prompt, json, s, retry + 1); }
     if ((r.status === 429 || r.status >= 500) && retry < 4) {
-      const w = /retry in ([\d.]+)s/i.exec(msg); const wait = w ? parseFloat(w[1]) * 1000 : 4000 * (retry + 1);
+      const w = retryMs(msg); const wait = w ?? 4000 * (retry + 1);
       if (wait > 70000) { await switchModel(s); return gemini(prompt, json, s, retry + 1); }
       await sleep(wait + 500); return gemini(prompt, json, s, retry + 1);
     }
@@ -265,14 +268,14 @@ export const MARKETS = {
 export let lastWebError = '';
 async function webSearchNotes(prompt, s) {
   const body = { contents: [{ role: 'user', parts: [{ text: prompt + '\n\nFais de vraies recherches sur le web. Donne des notes détaillées et factuelles en français, avec les titres de livres exacts, auteurs, prix, nombre d\'avis et rangs quand tu les trouves.' }] }], tools: [{ google_search: {} }], generationConfig: { temperature: 0.4 } };
-  let r, lastErr = '';
+  let r, lastErr = '', switched = false;
   for (let i = 0; i < 3; i++) {
     const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 120000);
     try { r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(s.geminiModel)}:generateContent`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': s.geminiKey }, body: JSON.stringify(body), signal: ctl.signal }); }
     catch (e) { lastErr = e.name === 'AbortError' ? 'la recherche a pris trop de temps' : e.message; r = null; }
     finally { clearTimeout(t); }
     if (r && r.status !== 429 && r.status < 500) break;
-    if (r && r.status === 429) { let m = ''; try { m = (await r.clone().json()).error?.message || ''; } catch {} if (isNoQuota(m) || /retry in \d{3,}/i.test(m)) { lastErr = 'quota gratuit de la recherche Google épuisé'; r = null; break; } }
+    if (r && r.status === 429) { let m = ''; try { m = (await r.clone().json()).error?.message || ''; } catch {} if (isNoQuota(m)) { if (!switched) { switched = true; try { await switchModel(s); continue; } catch {} } lastErr = 'quota gratuit de la recherche Google épuisé pour aujourd\'hui'; r = null; break; } }
     if (r) { try { lastErr = r.status + ' ' + ((await r.clone().json()).error?.message || ''); } catch { lastErr = String(r.status); } }
     await sleep(5000 * (i + 1));
   }
