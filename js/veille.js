@@ -65,7 +65,7 @@ export async function viewVeille(shell, openWizard, init = {}) {
   };
 
   const sourcesHtml = res => res.sources?.length ? `<div class="card"><h2>📎 Sources consultées</h2>${res.sources.map(s => `<div><a href="${esc(s.uri)}" target="_blank" rel="noopener">${esc(s.title)}</a></div>`).join('')}</div>`
-    : `<div class="notice">${res.web === false ? 'Recherche web indisponible : cette analyse vient des connaissances de l\'IA, vérifie-la sur Amazon.' : ''}</div>`;
+    : `<div class="notice">${res.web === false ? 'Recherche Google indisponible' + (res.error ? ' (' + esc(res.error) + ')' : '') + ' : cette analyse vient des connaissances de l\'IA, vérifie-la sur Amazon.' : ''}</div>`;
 
   function drawFind(res) {
     const d = res.data || {};

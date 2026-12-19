@@ -217,51 +217,77 @@ export const MARKETS = {
   us: { name: 'États-Unis', flag: '🇺🇸', lang: 'en', store: 'Amazon.com (Kindle)', ol: 'eng' },
 };
 
-// Gemini + recherche Google : réponses à jour avec sources
-async function askWeb(prompt) {
-  const s = getSettings();
-  if (s.provider !== 'gemini') {
-    const data = await ask(prompt + '\n(Tu n\'as pas accès au web : base-toi sur tes connaissances et dis-le dans "summary".)', { json: true });
-    return { data, sources: [], web: false };
+// Gemini + recherche Google, en 2 temps :
+// 1) recherche web en texte libre (avec sources)  2) mise en forme JSON fiable (mode JSON)
+export let lastWebError = '';
+async function webSearchNotes(prompt, s) {
+  const body = { contents: [{ role: 'user', parts: [{ text: prompt + '\n\nFais de vraies recherches sur le web. Donne des notes détaillées et factuelles en français, avec les titres de livres exacts, auteurs, prix, nombre d\'avis et rangs quand tu les trouves.' }] }], tools: [{ google_search: {} }], generationConfig: { temperature: 0.4 } };
+  let r, lastErr = '';
+  for (let i = 0; i < 3; i++) {
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 120000);
+    try { r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(s.geminiModel)}:generateContent`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': s.geminiKey }, body: JSON.stringify(body), signal: ctl.signal }); }
+    catch (e) { lastErr = e.name === 'AbortError' ? 'la recherche a pris trop de temps' : e.message; r = null; }
+    finally { clearTimeout(t); }
+    if (r && r.status !== 429 && r.status < 500) break;
+    if (r) { try { lastErr = r.status + ' ' + ((await r.clone().json()).error?.message || ''); } catch { lastErr = String(r.status); } }
+    await sleep(5000 * (i + 1));
   }
-  if (!s.geminiKey) throw new Error('Ajoute ta clé IA dans Réglages.');
-  const body = { contents: [{ role: 'user', parts: [{ text: prompt + '\n\nRéponds uniquement avec un objet JSON valide, sans texte autour.' }] }], tools: [{ google_search: {} }], generationConfig: { temperature: 0.4 } };
-  let r;
-  for (let i = 0; i < 4; i++) {
-    r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(s.geminiModel)}:generateContent`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': s.geminiKey }, body: JSON.stringify(body) });
-    if (r.status !== 429 && r.status < 500) break;
-    await sleep(4000 * (i + 1));
-  }
-  if (!r.ok) {
-    // recherche web refusée (quota) : on continue sans le web
-    const data = await ask(prompt + '\n(Recherche web indisponible : base-toi sur tes connaissances et dis-le dans "summary".)', { json: true });
-    return { data, sources: [], web: false };
+  if (!r || !r.ok) {
+    if (r) { try { lastErr = r.status + ' ' + ((await r.json()).error?.message || ''); } catch {} }
+    return { text: '', sources: [], error: lastErr || 'erreur inconnue' };
   }
   const d = await r.json(), c = d.candidates?.[0] || {};
-  const txt = (c.content?.parts || []).map(p => p.text || '').join('');
-  const sources = (c.groundingMetadata?.groundingChunks || []).map(x => x.web).filter(Boolean).map(w => ({ title: w.title || w.uri, uri: w.uri }));
+  const text = (c.content?.parts || []).map(p => p.text || '').join('').trim();
   const seen = new Set();
-  return { data: parseJSON(txt), sources: sources.filter(x => !seen.has(x.title) && seen.add(x.title)).slice(0, 12), web: true };
+  const sources = (c.groundingMetadata?.groundingChunks || []).map(x => x.web).filter(Boolean)
+    .map(w => ({ title: w.title || w.uri, uri: w.uri })).filter(x => !seen.has(x.title) && seen.add(x.title)).slice(0, 12);
+  return { text, sources, error: text ? '' : 'réponse vide (' + (c.finishReason || 'sans raison') + ')' };
+}
+
+function unwrap(d, key) {
+  if (Array.isArray(d)) d = d.length === 1 && typeof d[0] === 'object' ? d[0] : { [key]: d };
+  if (d && typeof d === 'object' && !(key in d)) { const inner = Object.values(d).find(v => v && typeof v === 'object' && !Array.isArray(v) && key in v); if (inner) d = inner; }
+  return d || {};
+}
+
+async function askWeb(prompt, format, key) {
+  const s = getSettings();
+  let notes = { text: '', sources: [], error: '' };
+  if (s.provider === 'gemini') {
+    if (!s.geminiKey) throw new Error('Ajoute ta clé IA dans Réglages.');
+    notes = await webSearchNotes(prompt, s);
+  } else notes.error = 'ton service IA ne fait pas de recherche web';
+  lastWebError = notes.error;
+  const base = notes.text
+    ? `Voici des notes de recherche web récentes :\n"""${notes.text.slice(0, 30000)}"""\nÀ partir de ces notes (et de tes connaissances si une information manque), `
+    : `Recherche web indisponible : base-toi sur tes connaissances, sans inventer de chiffres, et précise-le dans le résumé. `;
+  const data = unwrap(await ask(`${base}réponds à cette demande :\n${prompt}\n\nRéponds en JSON exactement au format suivant :\n${format}`, { json: true }), key);
+  if (!data[key] || (Array.isArray(data[key]) && !data[key].length)) {
+    // 2e essai, plus strict
+    const again = unwrap(await ask(`${base}${prompt}\nIMPORTANT : la clé "${key}" doit être remplie. Format JSON obligatoire :\n${format}`, { json: true }), key);
+    if (again[key]) return { data: again, sources: notes.sources, web: !!notes.text, error: notes.error };
+    throw new Error("L'IA n'a pas renvoyé de résultat exploitable. Réessaie, ou essaie un sujet plus précis.");
+  }
+  return { data, sources: notes.sources, web: !!notes.text, error: notes.error };
 }
 
 export async function analyzeNiche(niche, mk) {
   const m = MARKETS[mk];
   return askWeb(`Tu es expert en édition d'eBooks et en marketing (Kindle, Gumroad, boutiques en ligne). Fais une veille concurrentielle À JOUR (cherche sur le web, en priorité les meilleures ventes ${m.store} de 2025-2026) pour la niche « ${niche} », marché : ${m.name}.
 Sois honnête : si la niche est saturée ou vend peu, dis-le. N'invente aucun chiffre : si tu ne sais pas, écris "inconnu".
-Écris tout en français. JSON :
-{"verdict":"bonne|moyenne|difficile","demand":0-10,"competition":0-10,"summary":"3-4 phrases","price_range":"ex. 2,99 € – 9,99 €",
+Écris tout en français. 5 à 8 bestsellers, 4 sous-niches, 5 idées.`, `{"verdict":"bonne ou moyenne ou difficile","demand":7,"competition":5,"summary":"3-4 phrases","price_range":"ex. 2,99 € – 9,99 €",
 "bestsellers":[{"title":"titre exact","author":"...","signal":"rang, nombre d'avis, prix… si connus","why":"pourquoi il se vend"}],
 "subniches":[{"name":"...","why":"..."}],"reader_pains":["problèmes/attentes des lecteurs"],"complaints":["ce que les lecteurs reprochent aux livres existants"],
 "gaps":["ce qui manque sur le marché"],"ideas":[{"title":"titre d'eBook original","angle":"ce qui le différencie","audience":"public"}]}
-5 à 8 bestsellers, 4 sous-niches, 5 idées.`);
+(demand et competition : notes de 0 à 10)`, 'summary');
 }
 
 export async function findNiches(mk, theme) {
   const m = MARKETS[mk];
   return askWeb(`Tu es expert en édition d'eBooks. Cherche sur le web les niches d'eBooks non-fiction qui se vendent bien EN CE MOMENT (2025-2026) sur ${m.store}, marché : ${m.name}${theme ? ', dans le domaine « ' + theme + ' »' : ''}.
 Privilégie les niches avec une vraie demande et une concurrence encore raisonnable, faciles à traiter en 20-50 pages. N'invente aucun chiffre.
-Écris en français. JSON : {"summary":"2 phrases","niches":[{"name":"niche précise","demand":0-10,"competition":0-10,"why":"preuve ou signal de demande","example":"un titre qui marche (si connu)"}]}
-10 niches.`);
+Écris en français. Donne 10 niches.`, `{"summary":"2 phrases","niches":[{"name":"niche précise","demand":7,"competition":5,"why":"preuve ou signal de demande","example":"un titre qui marche (si connu)"}]}
+(demand et competition : notes de 0 à 10)`, 'niches');
 }
 
 export async function inspireFrom(book, extra, mk) {
