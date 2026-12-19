@@ -85,6 +85,7 @@ Langue d'écriture : ${LANGS[o.lang]}. Sujet : "${o.subject}". Ton : ${o.tone}.
 ${o.audience ? 'Public visé : ' + o.audience + '.' : ''}
 Nombre de chapitres : exactement ${o.chapters}.
 ${o.chapterDir ? 'Consignes pour les chapitres : ' + o.chapterDir : ''}
+${o.inspiration?.brief ? 'Inspiration tirée de la veille concurrentielle (sers-t\'en pour faire MIEUX et DIFFÉRENT, ne copie jamais un livre existant, ni ses titres ni ses phrases) : ' + o.inspiration.brief : ''}
 Donne aussi pour la couverture et chaque chapitre une courte recherche de photo EN ANGLAIS (2 à 4 mots concrets décrivant des objets, des lieux ou des paysages, sans personnes, ex. "champagne glasses fireworks").
 JSON : {"title":"titre accrocheur","subtitle":"sous-titre qui promet un résultat","cover_query":"...","intro_title":"...","chapters":[{"title":"...","summary":"de quoi parle le chapitre","image_query":"..."}],"conclusion_title":"..."}`, { json: true });
 }
@@ -207,4 +208,84 @@ ${JSON.stringify({ items })}`, { json: true });
   const txt = h => h.replace(/<[^>]+>/g, '').trim().length;
   const out = r.items.map((h, i) => { h = String(h || ''); const a = txt(items[i]), b = txt(h); return b >= a * 0.7 && b <= a * 1.35 ? h : items[i]; });
   return { items: out, fixes: Array.isArray(r.fixes) ? r.fixes.map(String) : [] };
+}
+
+/* ---------- veille concurrentielle (recherche web) ---------- */
+export const MARKETS = {
+  fr: { name: 'France', flag: '🇫🇷', lang: 'fr', store: 'Amazon.fr (Kindle)', ol: 'fre' },
+  de: { name: 'Allemagne', flag: '🇩🇪', lang: 'de', store: 'Amazon.de (Kindle)', ol: 'ger' },
+  us: { name: 'États-Unis', flag: '🇺🇸', lang: 'en', store: 'Amazon.com (Kindle)', ol: 'eng' },
+};
+
+// Gemini + recherche Google : réponses à jour avec sources
+async function askWeb(prompt) {
+  const s = getSettings();
+  if (s.provider !== 'gemini') {
+    const data = await ask(prompt + '\n(Tu n\'as pas accès au web : base-toi sur tes connaissances et dis-le dans "summary".)', { json: true });
+    return { data, sources: [], web: false };
+  }
+  if (!s.geminiKey) throw new Error('Ajoute ta clé IA dans Réglages.');
+  const body = { contents: [{ role: 'user', parts: [{ text: prompt + '\n\nRéponds uniquement avec un objet JSON valide, sans texte autour.' }] }], tools: [{ google_search: {} }], generationConfig: { temperature: 0.4 } };
+  let r;
+  for (let i = 0; i < 4; i++) {
+    r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(s.geminiModel)}:generateContent`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': s.geminiKey }, body: JSON.stringify(body) });
+    if (r.status !== 429 && r.status < 500) break;
+    await sleep(4000 * (i + 1));
+  }
+  if (!r.ok) {
+    // recherche web refusée (quota) : on continue sans le web
+    const data = await ask(prompt + '\n(Recherche web indisponible : base-toi sur tes connaissances et dis-le dans "summary".)', { json: true });
+    return { data, sources: [], web: false };
+  }
+  const d = await r.json(), c = d.candidates?.[0] || {};
+  const txt = (c.content?.parts || []).map(p => p.text || '').join('');
+  const sources = (c.groundingMetadata?.groundingChunks || []).map(x => x.web).filter(Boolean).map(w => ({ title: w.title || w.uri, uri: w.uri }));
+  const seen = new Set();
+  return { data: parseJSON(txt), sources: sources.filter(x => !seen.has(x.title) && seen.add(x.title)).slice(0, 12), web: true };
+}
+
+export async function analyzeNiche(niche, mk) {
+  const m = MARKETS[mk];
+  return askWeb(`Tu es expert en édition d'eBooks et en marketing (Kindle, Gumroad, boutiques en ligne). Fais une veille concurrentielle À JOUR (cherche sur le web, en priorité les meilleures ventes ${m.store} de 2025-2026) pour la niche « ${niche} », marché : ${m.name}.
+Sois honnête : si la niche est saturée ou vend peu, dis-le. N'invente aucun chiffre : si tu ne sais pas, écris "inconnu".
+Écris tout en français. JSON :
+{"verdict":"bonne|moyenne|difficile","demand":0-10,"competition":0-10,"summary":"3-4 phrases","price_range":"ex. 2,99 € – 9,99 €",
+"bestsellers":[{"title":"titre exact","author":"...","signal":"rang, nombre d'avis, prix… si connus","why":"pourquoi il se vend"}],
+"subniches":[{"name":"...","why":"..."}],"reader_pains":["problèmes/attentes des lecteurs"],"complaints":["ce que les lecteurs reprochent aux livres existants"],
+"gaps":["ce qui manque sur le marché"],"ideas":[{"title":"titre d'eBook original","angle":"ce qui le différencie","audience":"public"}]}
+5 à 8 bestsellers, 4 sous-niches, 5 idées.`);
+}
+
+export async function findNiches(mk, theme) {
+  const m = MARKETS[mk];
+  return askWeb(`Tu es expert en édition d'eBooks. Cherche sur le web les niches d'eBooks non-fiction qui se vendent bien EN CE MOMENT (2025-2026) sur ${m.store}, marché : ${m.name}${theme ? ', dans le domaine « ' + theme + ' »' : ''}.
+Privilégie les niches avec une vraie demande et une concurrence encore raisonnable, faciles à traiter en 20-50 pages. N'invente aucun chiffre.
+Écris en français. JSON : {"summary":"2 phrases","niches":[{"name":"niche précise","demand":0-10,"competition":0-10,"why":"preuve ou signal de demande","example":"un titre qui marche (si connu)"}]}
+10 niches.`);
+}
+
+export async function inspireFrom(book, extra, mk) {
+  const m = MARKETS[mk];
+  return ask(`Tu es éditeur. Analyse ce livre concurrent pour en tirer des leçons, PAS pour le copier.
+Livre : ${JSON.stringify(book)}
+${extra ? 'Informations fournies par l\'utilisateur (sommaire, description, avis ou extraits) :\n"""' + extra.slice(0, 12000) + '"""' : ''}
+Marché : ${m.name}. Objectif : créer un eBook 100 % ORIGINAL qui fait mieux : autre angle, autre structure, autres exemples, autres mots.
+Interdit : reprendre des phrases, des titres de chapitres, des listes ou des exemples du livre analysé.
+Écris en français. JSON :
+{"audience":"public visé","promise":"promesse principale du livre analysé","why_it_sells":["..."],"weaknesses":["points faibles / reproches"],
+"original_angle":"notre angle différent",
+"new_title":"titre original (dans la langue du marché : ${LANGS[m.lang]})","new_subtitle":"...",
+"chapter_plan":["thème de chapitre 1 (original)","..."],
+"intro_dir":"consignes pour l'intro","chapter_dir":"consignes pour les chapitres","conclusion_dir":"consignes pour la conclusion"}`, { json: true });
+}
+
+/* ---------- contrôle d'originalité ---------- */
+const norm = t => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(Boolean);
+export function shingles(text, n = 7) { const w = norm(text), s = new Set(); for (let i = 0; i + n <= w.length; i++) s.add(w.slice(i, i + n).join(' ')); return s; }
+export function overlap(text, srcSet, n = 7) { const w = norm(text); if (w.length < n) return 0; let hit = 0, tot = 0; for (let i = 0; i + n <= w.length; i++) { tot++; if (srcSet.has(w.slice(i, i + n).join(' '))) hit++; } return tot ? hit / tot : 0; }
+
+export async function rewriteOriginal(paragraph, lang) {
+  const r = await ask(`Ce paragraphe ressemble trop à un livre existant. Réécris-le ENTIÈREMENT avec tes propres mots, une autre formulation et, si possible, un autre exemple, en gardant l'idée utile. Langue : ${LANGS[lang]}. Même longueur environ. Réponds seulement avec le nouveau paragraphe, sans guillemets.
+Paragraphe : ${paragraph}`);
+  return cleanText(r);
 }

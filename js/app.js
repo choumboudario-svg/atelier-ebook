@@ -1,8 +1,9 @@
 import { listProjects, getProject, saveProject, deleteProject, uid, getSettings, setSettings, hasAI } from './store.js';
 import { THEMES, theme, searchPhotos, urlToDataURL } from './themes.js';
 import { renderPage, buildBook, blankProject, esc, L } from './layout.js';
-import { suggestTitles, makeOutline, writeIntro, writeChapter, writeConclusion, testAI, LANGS, reviewPart, reviewStructure, cleanParas, cleanSections } from './ai.js';
+import { suggestTitles, makeOutline, writeIntro, writeChapter, writeConclusion, testAI, LANGS, reviewPart, reviewStructure, cleanParas, cleanSections, shingles, overlap, rewriteOriginal } from './ai.js';
 import { openEditor } from './editor.js';
+import { viewVeille } from './veille.js';
 import { exportJSON } from './export.js';
 import { toast, busy } from './ui.js';
 
@@ -33,7 +34,7 @@ async function shell(active, html) {
     <aside class="side">
       <div class="logo">${LOGO}<span>Atelier <b>eBook</b></span></div>
       <nav class="nav">
-        ${[['#/', '🏠', 'Tableau de bord', 'home'], ['#/ebooks', '📚', 'Mes eBooks', 'ebooks'], ['#/modeles', '⭐', 'Mes modèles', 'modeles'], ['#/reglages', '⚙️', 'Réglages IA', 'reglages'], ['#/aide', '🎓', 'Tutoriel', 'aide']]
+        ${[['#/', '🏠', 'Tableau de bord', 'home'], ['#/veille', '🔎', 'Veille concurrentielle', 'veille'], ['#/ebooks', '📚', 'Mes eBooks', 'ebooks'], ['#/modeles', '⭐', 'Mes modèles', 'modeles'], ['#/reglages', '⚙️', 'Réglages IA', 'reglages'], ['#/aide', '🎓', 'Tutoriel', 'aide']]
           .map(([h, i, n, k]) => `<a href="${h}" class="${active === k ? 'on' : ''}"><span>${i}</span>${n}</a>`).join('')}
       </nav>
       <div class="stat">eBooks créés<b>${books.length}</b>Pages créées<b>${pages}</b></div>
@@ -149,12 +150,12 @@ async function viewHelp() {
 const PAGE_OPTS = { '10': { label: "Jusqu'à 10 pages", chapters: 3, words: 420 }, '25': { label: 'Entre 20 et 25 pages', chapters: 5, words: 800 }, '40': { label: 'Entre 30 et 40 pages', chapters: 7, words: 1100 }, '50': { label: "Jusqu'à 50 pages", chapters: 9, words: 1250 } };
 const TONES = ['Formel', 'Décontracté', 'Pédagogique', 'Amusant', 'Inspirant', 'Sarcastique', 'Lyrique', 'Persuasif'];
 
-function wizard(templates) {
+function wizard(templates, prefill) {
   const bg = document.createElement('div'); bg.className = 'modalbg';
   bg.innerHTML = '<div class="modal"></div>'; document.body.appendChild(bg);
   const m = bg.querySelector('.modal');
   const close = () => bg.remove();
-  const o = { subject: '', pages: '10', lang: 'fr', tone: 'Pédagogique', theme: 'classique', audience: '', author: getSettings().author, introDir: '', chapterDir: '', conclusionDir: '' };
+  const o = { subject: '', pages: '10', lang: 'fr', tone: 'Pédagogique', theme: 'classique', audience: '', author: getSettings().author, introDir: '', chapterDir: '', conclusionDir: '', ...(prefill || {}) };
   const head = (step, n) => `<header><div><h2>Configurez votre eBook</h2><div class="dots">${Array.from({ length: n }, (_, i) => `<i class="${i < step ? 'on' : ''}"></i>`).join('')} Étape ${step}/${n}</div></div><div class="row">${step > 1 ? '<button class="btn small ghost" id="wb">←</button>' : ''}<button class="btn small ghost" id="wx">✕</button></div></header>`;
   const bindHead = back => { m.querySelector('#wx').onclick = close; const b = m.querySelector('#wb'); if (b) b.onclick = back; };
 
@@ -195,6 +196,7 @@ function wizard(templates) {
   function stepAI() {
     m.innerHTML = head(2, 2) + `
       ${hasAI() ? '' : '<div class="notice">Il faut d\'abord ta clé IA gratuite. <a href="#/reglages" id="gos">Ouvrir les Réglages IA</a></div>'}
+      ${o.inspiration ? `<div class="notice ok">🔎 Préparé depuis la veille concurrentielle${o.inspiration.sourceTitle ? ' (inspiré de « ' + esc(o.inspiration.sourceTitle) + ' »)' : ''}. Le livre sera écrit avec un angle nouveau${o.inspiration.source ? ', puis comparé à la source pour vérifier qu\'aucune phrase n\'est reprise' : ''}.</div>` : ''}
       <div class="wz"><div class="preview"><div id="pv"></div><p class="muted" style="font-size:12px;text-align:center">Voici à quoi ressemblera ta couverture</p></div>
       <div>
         <label class="f">Sujet de l'eBook *</label>
@@ -240,13 +242,13 @@ function wizard(templates) {
     };
     preview();
   }
-  step1();
+  prefill ? stepAI() : step1();
 }
 
 async function generate(o, m, close, back) {
   const opt = PAGE_OPTS[o.pages];
   const rv = o.review !== false, plus = rv ? ' (écriture + relecture)' : '';
-  const steps = ['Plan du livre', 'Introduction' + plus, ...Array.from({ length: opt.chapters }, (_, i) => `Chapitre ${i + 1}` + plus), 'Conclusion' + plus, 'Vérification finale du livre', 'Photos', 'Mise en page'];
+  const steps = ['Plan du livre', 'Introduction' + plus, ...Array.from({ length: opt.chapters }, (_, i) => `Chapitre ${i + 1}` + plus), 'Conclusion' + plus, 'Vérification finale du livre' + (o.inspiration?.source ? ' + originalité' : ''), 'Photos', 'Mise en page'];
   m.innerHTML = `<header><div><h2>✨ Création de ton eBook…</h2><div class="dots">Ne ferme pas cette page</div></div></header>
     <h3 id="gt" style="margin:0">${esc(o.subject)}</h3><div class="progress"><i id="gp"></i></div><ol class="steps" id="gs">${steps.map(s => `<li>${s}</li>`).join('')}</ol>`;
   const lis = m.querySelectorAll('#gs li');
@@ -294,6 +296,15 @@ async function generate(o, m, close, back) {
     mark(ci + 1, 'cur');
     const book = { title: outline.title, subtitle: outline.subtitle, intro_title: outline.intro_title, conclusion_title: outline.conclusion_title, chapters };
     if (rv) (await reviewStructure(opts, book)).fixes.forEach(f => fixes.push('Structure : ' + f));
+    // contrôle d'originalité : aucune phrase proche du livre concurrent collé
+    let rewritten = 0;
+    if (o.inspiration?.source && o.inspiration.source.length > 200) {
+      const src = shingles(o.inspiration.source);
+      const fixPara = async list => { for (let k = 0; k < list.length; k++) if (overlap(list[k], src) > 0.1) { list[k] = await rewriteOriginal(list[k], o.lang); rewritten++; } };
+      await fixPara(intro.paragraphs); await fixPara(concl.paragraphs);
+      for (const c of chapters) for (const s of c.sections) await fixPara(s.paragraphs);
+      fixes.push(rewritten ? `Originalité : ${rewritten} paragraphe(s) trop proches de « ${o.inspiration.sourceTitle || 'la source'} » réécrits` : `Originalité : aucune phrase reprise de « ${o.inspiration.sourceTitle || 'la source'} » ✓`);
+    }
     if (!intro.paragraphs.length) throw new Error("L'introduction est vide. Réessaie.");
     if (!concl.paragraphs.length) throw new Error('La conclusion est vide. Réessaie.');
     Object.assign(outline, { title: book.title, subtitle: book.subtitle, intro_title: book.intro_title, conclusion_title: book.conclusion_title });
@@ -314,7 +325,7 @@ async function generate(o, m, close, back) {
     const t = theme(o.theme);
     await Promise.all([document.fonts.load(`16px "${t.body}"`), document.fonts.load(`bold 16px "${t.title}"`), document.fonts.load(`italic 16px "${t.body}"`)]).catch(() => {});
     await document.fonts.ready;
-    const project = { id: uid(), title: outline.title, subtitle: outline.subtitle, author: o.author, lang: o.lang, theme: o.theme, createdAt: Date.now(), credits, source: o, review: { on: rv, date: Date.now(), fixes }, pages: [] };
+    const project = { id: uid(), title: outline.title, subtitle: outline.subtitle, author: o.author, lang: o.lang, theme: o.theme, createdAt: Date.now(), credits, source: { ...o, inspiration: o.inspiration ? { brief: o.inspiration.brief, sourceTitle: o.inspiration.sourceTitle } : undefined }, review: { on: rv, date: Date.now(), fixes }, pages: [] };
     buildBook(project, { title: outline.title, subtitle: outline.subtitle, intro_title: outline.intro_title, intro: intro.paragraphs || [], chapters, conclusion_title: outline.conclusion_title, conclusion: concl.paragraphs || [] }, photos);
     await saveProject(project);
     mark(ci + 3, 'done');
@@ -348,6 +359,7 @@ async function route() {
   const h = location.hash || '#/';
   try {
     if (h.startsWith('#/edit/')) return await viewEdit(h.slice(7));
+    if (h === '#/veille') return await viewVeille(shell, async pre => wizard((await listProjects()).filter(p => p.isTemplate), pre));
     if (h === '#/ebooks') return await viewList(false);
     if (h === '#/modeles') return await viewList(true);
     if (h === '#/reglages') return await viewSettings();
