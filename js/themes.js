@@ -66,14 +66,17 @@ export function aiImageUrl(prompt, w = 768, h = 1024) {
 }
 
 // Copie une image distante dans le projet (marche hors ligne, exports fiables)
-export async function urlToDataURL(url, max = 1400) {
+export async function urlToDataURL(url, max = 1400, aspect = 0) {
   try {
     const b = await (await fetch(url, { mode: 'cors' })).blob();
     if (!/^image\//.test(b.type)) return url;
     const bm = await createImageBitmap(b);
-    const k = Math.min(1, max / Math.max(bm.width, bm.height));
-    const c = document.createElement('canvas'); c.width = Math.round(bm.width * k); c.height = Math.round(bm.height * k);
-    c.getContext('2d').drawImage(bm, 0, 0, c.width, c.height);
+    // recadrage au centre si un format est demandé (ex. 2.5 = bandeau large)
+    let sx = 0, sy = 0, sw = bm.width, sh = bm.height;
+    if (aspect) { if (sw / sh > aspect) { sw = Math.round(sh * aspect); sx = Math.round((bm.width - sw) / 2); } else { sh = Math.round(sw / aspect); sy = Math.round((bm.height - sh) / 2); } }
+    const k = Math.min(1, max / Math.max(sw, sh));
+    const c = document.createElement('canvas'); c.width = Math.round(sw * k); c.height = Math.round(sh * k);
+    c.getContext('2d').drawImage(bm, sx, sy, sw, sh, 0, 0, c.width, c.height);
     return c.toDataURL('image/jpeg', 0.86);
   } catch { return url; }
 }

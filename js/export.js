@@ -134,6 +134,19 @@ export async function exportEPUB(project, onProgress = () => {}) {
   zip.file('OEBPS/cover.xhtml', xdoc(project.title, '<div class="cover"><img src="cover.jpg" alt="cover"/></div>', lang));
   manifest.push('<item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>'); spine.push('<itemref idref="cover"/>');
 
+  // images placées dans le texte : on les sort en fichiers (les liseuses n'aiment pas les images intégrées)
+  const inlineImgs = async html => {
+    let out = html;
+    for (const m of [...String(html).matchAll(/<img\b[^>]*src="([^"]+)"[^>]*>/gi)]) {
+      let name = null, src = m[1];
+      if (src.startsWith('data:image/')) {
+        const ext = /^data:image\/png/.test(src) ? 'png' : 'jpg'; name = `img${++imgN}.${ext}`;
+        zip.file('OEBPS/' + name, src.split(',')[1], { base64: true }); manifest.push(`<item id="i${imgN}" href="${name}" media-type="image/${ext === 'png' ? 'png' : 'jpeg'}"/>`);
+      } else name = await addImage(src);
+      out = out.replace(m[0], name ? `<img src="${name}" alt=""/>` : '');
+    }
+    return out;
+  };
   let file = null, fn = 0;
   const flush = () => { if (!file) return; const id = 's' + fn; zip.file(`OEBPS/${id}.xhtml`, xdoc(file.title, file.body.join('\n'), lang)); manifest.push(`<item id="${id}" href="${id}.xhtml" media-type="application/xhtml+xml"/>`); spine.push(`<itemref idref="${id}"/>`); nav.push(`<li><a href="${id}.xhtml">${esc(file.title)}</a></li>`); file = null; };
   const start = title => { flush(); fn++; file = { title, body: [] }; };
@@ -151,7 +164,7 @@ export async function exportEPUB(project, onProgress = () => {}) {
         if (e.type === 'image') { const n = await addImage(e.src); if (n) file.body.push(`<img src="${n}" alt=""/>`); }
         else if (e.role === 'chapnum') file.body.push(`<p class="num">${toXhtml(e.html).replace(/<\/?p>/g, '')}</p>`);
         else if (e.role === 'chaptitle') file.body.push(`<h1>${toXhtml(e.html).replace(/<\/?p>/g, '')}</h1>`);
-        else if (e.type === 'text') file.body.push(toXhtml(e.html));
+        else if (e.type === 'text') file.body.push(toXhtml(await inlineImgs(e.html)));
       }
       continue;
     }
@@ -163,7 +176,7 @@ export async function exportEPUB(project, onProgress = () => {}) {
     }
     for (const e of els) {
       if (e.type === 'image') { const n = await addImage(e.src); if (n) file.body.push(`<img src="${n}" alt=""/>`); }
-      else if (e.type === 'text') file.body.push(toXhtml(e.html));
+      else if (e.type === 'text') file.body.push(toXhtml(await inlineImgs(e.html)));
     }
   }
   flush();

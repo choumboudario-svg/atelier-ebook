@@ -1,6 +1,6 @@
 import { listProjects, getProject, saveProject, deleteProject, uid, getSettings, setSettings, hasAI } from './store.js';
 import { THEMES, theme, searchPhotos, urlToDataURL } from './themes.js';
-import { renderPage, buildBook, blankProject, esc, L } from './layout.js';
+import { renderPage, buildBook, blankProject, esc, L, FRAME, IMG_H } from './layout.js';
 import { suggestTitles, makeOutline, writeIntro, writeChapter, writeConclusion, testAI, LANGS, reviewPart, reviewStructure, cleanParas, cleanSections, shingles, overlap, rewriteOriginal } from './ai.js';
 import { openEditor } from './editor.js';
 import { viewVeille } from './veille.js';
@@ -215,6 +215,8 @@ function wizard(templates, prefill) {
           <label class="f">Directives des chapitres</label><textarea class="in" id="d2" placeholder="Ex : se concentrer sur des exemples pratiques et des listes d'actions">${esc(o.chapterDir)}</textarea>
           <label class="f">Directives de conclusion</label><textarea class="in" id="d3" placeholder="Ex : appel à l'action vers mon programme, inviter à prendre un appel gratuit">${esc(o.conclusionDir)}</textarea>
         </div>
+        <label class="f">Images dans les chapitres</label><div class="chips" id="ims">${[['0', 'Aucune'], ['1', '1 par chapitre'], ['2', '2 par chapitre'], ['3', '3 par chapitre']].map(([k, n]) => `<button class="chip ${String(o.images ?? 2) === k ? 'on' : ''}" data-v="${k}">${n}</button>`).join('')}</div>
+        <small class="muted">Des photos libres de droits choisies selon le contenu de chaque partie.</small>
         <label class="row" style="margin-top:18px;gap:10px;cursor:pointer"><input type="checkbox" id="rv" ${o.review !== false ? 'checked' : ''} style="width:20px;height:20px"><span><b>Relecture automatique (conseillé)</b><br><small class="muted">Après avoir écrit chaque partie, l'IA relit tout : fautes, langue, répétitions, infos douteuses, respect de tes consignes. Puis une vérification finale du livre entier. Un peu plus long.</small></span></label>
         <div style="text-align:center;margin-top:22px"><button class="btn primary big" id="gen">✏️ Générer mon eBook</button><p class="muted" style="font-size:12px">La génération prend en général 2 à 6 minutes.</p></div>
       </div></div>`;
@@ -224,7 +226,7 @@ function wizard(templates, prefill) {
     let pt; sj.oninput = () => { o.subject = sj.value; cnt.textContent = sj.value.length; clearTimeout(pt); pt = setTimeout(preview, 300); };
     cnt.textContent = sj.value.length;
     const chips = (id, key) => m.querySelectorAll(`#${id} .chip`).forEach(b => b.onclick = () => { o[key] = b.dataset.v; m.querySelectorAll(`#${id} .chip`).forEach(x => x.classList.toggle('on', x === b)); if (key === 'lang') preview(); });
-    chips('pgs', 'pages'); chips('lgs', 'lang'); chips('tns', 'tone');
+    chips('pgs', 'pages'); chips('lgs', 'lang'); chips('tns', 'tone'); chips('ims', 'images');
     m.querySelector('#magic').onclick = async () => {
       if (!sj.value.trim()) return toast('Écris d\'abord une idée de sujet.', true);
       const box = m.querySelector('#sugg'); box.innerHTML = '<p class="muted">L\'IA cherche des titres…</p>';
@@ -312,15 +314,26 @@ async function generate(o, m, close, back) {
     mark(ci + 1, 'done');
     mark(ci + 2, 'cur');
     const credits = [], used = new Set(), photos = { cover: '', chapters: [] };
-    const pick = async (q, shape) => {
+    const pick = async (q, shape, aspect = 0, max = 1400) => {
       try {
         let r = (await searchPhotos(q, 1, shape)).filter(x => !used.has(x.id)); if (!r.length) r = (await searchPhotos(q)).filter(x => !used.has(x.id)); if (!r.length) return '';
         const ph = r[Math.floor(Math.random() * Math.min(4, r.length))]; used.add(ph.id);
-        const src = await urlToDataURL(ph.full); credits.push({ ...ph.credit, src }); return src;
+        const src = await urlToDataURL(ph.full, max, aspect); credits.push({ ...ph.credit, src }); return src;
       } catch { return ''; }
     };
     photos.cover = await pick(outline.cover_query || o.subject, 'tall');
     for (const c of outline.chapters) photos.chapters.push(await pick(c.image_query || c.title, 'wide'));
+    // images dans le texte : réparties sur les parties de chaque chapitre
+    const nImg = Number(o.images ?? 2);
+    if (nImg > 0) for (const ch of chapters) {
+      const secs = ch.sections || [];
+      const idx = secs.length <= nImg ? secs.map((_, i) => i) : Array.from({ length: nImg }, (_, k) => Math.round(k * (secs.length - 1) / Math.max(1, nImg - 1)));
+      for (const i of [...new Set(idx)]) {
+        const sct = secs[i];
+        const img = await pick(sct.image_query || sct.heading || ch.title, 'wide', FRAME.w / IMG_H, 1000);
+        if (img) sct.image = img;
+      }
+    }
     mark(ci + 2, 'done'); mark(ci + 3, 'cur');
     const t = theme(o.theme);
     await Promise.all([document.fonts.load(`16px "${t.body}"`), document.fonts.load(`bold 16px "${t.title}"`), document.fonts.load(`italic 16px "${t.body}"`)]).catch(() => {});

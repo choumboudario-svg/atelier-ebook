@@ -146,14 +146,17 @@ function measurer(project) {
   meas.style.fontSize = theme(project.theme).bodySize + 'px';
   return meas;
 }
-const blockHtml = b => b.t === 'p' ? `<p${b.cont ? ' class="cont"' : ''}>${esc(b.x)}</p>` : `<${b.t}>${esc(b.x)}</${b.t}>`;
+export const IMG_H = 190;
+const blockHtml = b => b.t === 'img' ? `<figure class="fig"><img src="${b.src}" alt="" style="height:${IMG_H}px"></figure>` : b.t === 'p' ? `<p${b.cont ? ' class="cont"' : ''}>${esc(b.x)}</p>` : `<${b.t}>${esc(b.x)}</${b.t}>`;
 
 export function paginate(blocks, project) {
   const m = measurer(project);
   const fits = list => { m.innerHTML = list.map(blockHtml).join(''); return m.offsetHeight <= FRAME.h; };
   const pages = []; let cur = [];
   const flush = () => {
-    while (cur.length && cur[cur.length - 1].t !== 'p') { const h = cur.pop(); queue.unshift(h); } // pas de titre seul en bas de page
+    // pas de titre seul (ni titre + image) en bas de page
+    const isH = b => b && /^h/.test(b.t);
+    while (cur.length > 1 && (isH(cur[cur.length - 1]) || (cur[cur.length - 1].t === 'img' && isH(cur[cur.length - 2])))) queue.unshift(cur.pop());
     if (cur.length) pages.push(cur.map(blockHtml).join(''));
     cur = [];
   };
@@ -216,7 +219,10 @@ export function buildBook(project, c, photos) {
   c.chapters.forEach((ch, i) => {
     pages.push(chapterPage(project, `${lab.chapter} ${i + 1}`, ch.title, ch.summary, photos.chapters[i]));
     const blocks = [];
-    (ch.sections || []).forEach(s => { if (s.heading) blocks.push({ t: 'h3', x: s.heading }); (s.paragraphs || []).forEach(x => blocks.push({ t: 'p', x })); });
+    (ch.sections || []).forEach(s => {
+      if (s.heading) blocks.push({ t: 'h3', x: s.heading });
+      (s.paragraphs || []).forEach((x, k) => { blocks.push({ t: 'p', x }); if (k === 0 && s.image) blocks.push({ t: 'img', src: s.image }); });
+    });
     pages.push(...textPages(blocks, project));
   });
   const concl = [{ t: 'h2', x: c.conclusion_title || lab.conclusion }, ...(c.conclusion || []).map(x => ({ t: 'p', x }))];
@@ -235,7 +241,7 @@ export function creditPages(project) {
 export function refreshCredits(project) {
   project.pages = project.pages.filter(p => p.role !== 'credits');
   const used = new Set();
-  project.pages.forEach(p => { if (p.bg?.image) used.add(p.bg.image); p.els.forEach(e => e.type === 'image' && used.add(e.src)); });
+  project.pages.forEach(p => { if (p.bg?.image) used.add(p.bg.image); p.els.forEach(e => { if (e.type === 'image') used.add(e.src); if (e.type === 'text') for (const m of (e.html || '').matchAll(/<img[^>]+src="([^"]+)"/g)) used.add(m[1]); }); });
   project.credits = (project.credits || []).filter(c => used.has(c.src));
   if (project.credits.length) project.pages.push(...creditPages(project));
 }

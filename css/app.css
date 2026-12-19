@@ -177,3 +177,5 @@ textarea.in{min-height:74px;resize:vertical}
   .side{display:none}.main{padding:18px}.wz{grid-template-columns:1fr}.wz .preview{display:none}
   .panel{position:absolute;z-index:40;height:calc(100vh - 60px);left:76px;box-shadow:var(--shadow)}
 }
+.el.text figure.fig{margin:.2em 0 .9em}
+.el.text figure.fig img{display:block;width:100%;object-fit:cover;border-radius:8px}

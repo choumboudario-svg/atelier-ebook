@@ -133,7 +133,8 @@ Titre du chapitre : "${c.title}". Contenu attendu : ${c.summary}.
 Autres chapitres (ne pas répéter leur contenu) : ${outline.chapters.filter((_, j) => j !== i).map(x => x.title).join(' ; ')}.
 ${STYLE(o)} Environ ${o.words} mots, découpés en 3 à 5 parties avec un intertitre chacune.
 ${o.chapterDir ? 'Consignes : ' + o.chapterDir : ''}
-JSON : {"sections":[{"heading":"intertitre","paragraphs":["...","..."]}]}`, { json: true });
+Pour chaque partie, donne aussi "image_query" : 2 à 4 mots EN ANGLAIS décrivant une photo qui illustre exactement cette partie (objets, lieux, scènes concrètes, sans personnes reconnaissables).
+JSON : {"sections":[{"heading":"intertitre","image_query":"...","paragraphs":["...","..."]}]}`, { json: true });
 }
 
 export async function writeConclusion(o, outline) {
@@ -143,7 +144,24 @@ ${o.conclusionDir ? 'Consignes importantes : ' + o.conclusionDir : ''}
 JSON : {"paragraphs":["...","..."]}`, { json: true });
 }
 
+// Les images restent dans la page : on ne les envoie jamais à l'IA (trop lourd), on les remet après
+const FIG = /<figure\b[^>]*>[\s\S]*?<\/figure>|<img\b[^>]*>/gi;
+export function maskImages(html) { const imgs = []; const out = String(html || '').replace(FIG, m => `<figure data-k="${imgs.push(m) - 1}"></figure>`); return { html: out, imgs }; }
+export function unmaskImages(html, imgs) {
+  if (!imgs.length) return html;
+  const found = (String(html).match(/<figure data-k="\d+"><\/figure>/g) || []).length;
+  if (found !== imgs.length) return null;
+  return String(html).replace(/<figure data-k="(\d+)"><\/figure>/g, (_, k) => imgs[+k] || '');
+}
+
 export async function rewrite(text, mode, lang = 'fr') {
+  const m = maskImages(text);
+  const out = await rewriteRaw(m.html, mode, lang);
+  const back = unmaskImages(out.replace(/^```(?:html)?\s*/i, '').replace(/```\s*$/, '').trim(), m.imgs);
+  if (back === null) throw new Error("L'IA a abîmé les images de ce texte : rien n'a été changé. Réessaie.");
+  return back;
+}
+async function rewriteRaw(text, mode, lang = 'fr') {
   const modes = {
     better: 'Améliore ce texte : plus clair, plus vivant, mêmes idées, même longueur.',
     shorter: 'Raccourcis ce texte de moitié en gardant l\'essentiel.',
@@ -154,7 +172,7 @@ export async function rewrite(text, mode, lang = 'fr') {
     en: 'Traduis ce texte en anglais américain.', fr: 'Traduis ce texte en français.', de: 'Traduis ce texte en allemand.', es: 'Traduis ce texte en espagnol.'
   };
   return ask(`${modes[mode] || mode}
-Garde exactement la même structure HTML (balises <p>, <h2>, <h3>, <ul>, <li>, <b>, <i>). Réponds uniquement avec le HTML, sans explication.
+Garde exactement la même structure HTML (balises <p>, <h2>, <h3>, <ul>, <li>, <b>, <i>) et laisse chaque balise <figure data-k="…"></figure> telle quelle, à sa place. Réponds uniquement avec le HTML, sans explication.
 Texte :
 ${text}`);
 }
@@ -176,7 +194,7 @@ export function cleanText(s) {
 }
 const cleanList = a => (Array.isArray(a) ? a : []).map(cleanText).filter(x => x.length > 2);
 export const cleanParas = d => ({ ...d, paragraphs: dedupe(cleanList(d.paragraphs)) });
-export const cleanSections = d => ({ ...d, sections: (d.sections || []).map(s => ({ heading: cleanText(s.heading), paragraphs: dedupe(cleanList(s.paragraphs)) })).filter(s => s.paragraphs.length) });
+export const cleanSections = d => ({ ...d, sections: (d.sections || []).map(s => ({ heading: cleanText(s.heading), image_query: s.image_query ? String(s.image_query) : '', paragraphs: dedupe(cleanList(s.paragraphs)) })).filter(s => s.paragraphs.length) });
 function dedupe(list) { const seen = new Set(); return list.filter(p => { const k = p.toLowerCase().replace(/\W+/g, '').slice(0, 120); if (seen.has(k)) return false; seen.add(k); return true; }); }
 
 // L'IA relit une partie et renvoie la même structure corrigée + la liste des corrections
@@ -222,15 +240,16 @@ ${JSON.stringify(s)}`, { json: true });
 }
 
 // Relecture d'un livre déjà mis en page : une page à la fois, HTML conservé
-export async function proofPage(items, lang) {
+export async function proofPage(items0, lang) {
+  const masks = items0.map(maskImages), items = masks.map(m => m.html);
   const r = await ask(`Tu es correcteur professionnel. Voici les textes d'une page d'eBook (HTML), qui doivent être en ${LANGS[lang] || 'français'}.
 Corrige : orthographe, grammaire, accords, ponctuation, mots dans une autre langue, répétitions, phrases confuses ou coupées.
-Ne change pas le sens, ni le ton, ni la longueur. Garde exactement les mêmes balises HTML (<p>, <h2>, <h3>, <ul>, <li>, <b>, <i>, <div class="...">).
+Ne change pas le sens, ni le ton, ni la longueur. Garde exactement les mêmes balises HTML (<p>, <h2>, <h3>, <ul>, <li>, <b>, <i>, <div class="...">) et laisse chaque <figure data-k="…"></figure> telle quelle.
 Renvoie un JSON : {"items":[...même nombre de textes, dans le même ordre...],"fixes":["courte liste des corrections, vide si rien"]}
 ${JSON.stringify({ items })}`, { json: true });
-  if (!Array.isArray(r?.items) || r.items.length !== items.length) return { items, fixes: [], failed: true };
+  if (!Array.isArray(r?.items) || r.items.length !== items.length) return { items: items0, fixes: [], failed: true };
   const txt = h => h.replace(/<[^>]+>/g, '').trim().length;
-  const out = r.items.map((h, i) => { h = String(h || ''); const a = txt(items[i]), b = txt(h); return b >= a * 0.7 && b <= a * 1.35 ? h : items[i]; });
+  const out = r.items.map((h, i) => { h = String(h || ''); const a = txt(items[i]), b = txt(h); const back = unmaskImages(h, masks[i].imgs); return back !== null && b >= a * 0.7 && b <= a * 1.35 ? back : items0[i]; });
   return { items: out, fixes: Array.isArray(r.fixes) ? r.fixes.map(String) : [] };
 }
 
