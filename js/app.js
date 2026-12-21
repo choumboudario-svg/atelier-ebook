@@ -37,7 +37,7 @@ async function shell(active, html) {
         ${[['#/', '🏠', 'Tableau de bord', 'home'], ['#/veille', '🔎', 'Veille concurrentielle', 'veille'], ['#/ebooks', '📚', 'Mes eBooks', 'ebooks'], ['#/modeles', '⭐', 'Mes modèles', 'modeles'], ['#/reglages', '⚙️', 'Réglages IA', 'reglages'], ['#/aide', '🎓', 'Tutoriel', 'aide']]
           .map(([h, i, n, k]) => `<a href="${h}" class="${active === k ? 'on' : ''}"><span>${i}</span>${n}</a>`).join('')}
       </nav>
-      <div class="stat">eBooks créés<b>${books.length}</b>Pages créées<b>${pages}</b></div>
+      <div class="stat">eBooks créés<b>${books.length}</b>Pages créées<b>${pages}</b><small style="opacity:.6">Version ${window.APP_V || ''}</small></div>
     </aside>
     <main class="main">${html}</main></div>`;
   return all;
@@ -69,11 +69,13 @@ async function fromTemplate(t) {
 
 /* ---------- pages ---------- */
 async function viewHome() {
+  const draft = loadDraft();
   const all = await shell('home', `
     <div class="hero"><h1>Bienvenue sur <b>Atelier eBook</b> ✨</h1><p>Quel best-seller allons-nous créer aujourd'hui ?</p>${MASCOT}
       <button class="btn primary big" id="new">✏️ Créer un eBook</button>
       ${hasAI() ? '' : '<div class="notice" style="max-width:560px;margin:18px auto">Pour écrire avec l\'IA, ajoute d\'abord ta clé gratuite dans <a href="#/reglages">Réglages IA</a>. Tu peux aussi créer un eBook à la main sans clé.</div>'}
     </div>
+    ${draft ? `<div class="notice ok" id="drf">📖 <b>${esc(draft.parts.plan?.title || draft.o.subject)}</b> n'est pas terminé (${draftCount(draft)} partie(s) déjà écrites). <span class="row" style="margin-top:10px"><button class="btn small primary" id="dgo">Reprendre</button><button class="btn small ghost" id="ddel">Abandonner</button></span></div>` : ''}
     <div class="sechead"><h2 style="margin:0">eBooks récents</h2><a class="btn small ghost" href="#/ebooks">Voir tous les eBooks</a></div>
     <div class="books" id="books"></div>`);
   const books = all.filter(p => !p.isTemplate).slice(0, 8);
@@ -81,6 +83,10 @@ async function viewHome() {
   if (!books.length) box.outerHTML = '<div class="empty">Aucun eBook pour l\'instant. Clique sur « Créer un eBook » 🚀</div>';
   books.forEach(p => box.appendChild(bookCard(p)));
   document.getElementById('new').onclick = () => wizard(all.filter(p => p.isTemplate));
+  if (draft) {
+    document.getElementById('dgo').onclick = resumeDraft;
+    document.getElementById('ddel').onclick = () => { if (confirm('Abandonner ce livre non terminé ? Les parties déjà écrites seront effacées.')) { clearDraft(); route(); } };
+  }
 }
 
 async function viewList(tpl) {
@@ -108,7 +114,7 @@ async function viewSettings() {
     <div class="chips"><button class="chip ${s.provider === 'gemini' ? 'on' : ''}" data-p="gemini">Google Gemini (gratuit, conseillé)</button><button class="chip ${s.provider === 'openai' ? 'on' : ''}" data-p="openai">Autre service (OpenRouter, Groq, OpenAI…)</button></div>
     <div id="pg" class="${s.provider === 'gemini' ? '' : 'hidden'}">
       <div class="notice ok">Clé gratuite en 1 minute : va sur <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>, connecte-toi avec Google, clique « Create API key », copie la clé et colle-la ci-dessous.</div>
-      <label class="f">Clé API Gemini</label><div class="row"><input class="in" type="password" id="gk" value="${esc(s.geminiKey)}" placeholder="AIza…" autocomplete="off"><button class="btn small ghost" id="show">👁</button></div>
+      <label class="f">Clé API Gemini</label><div class="row"><input class="in" type="password" id="gk" value="${esc(s.geminiKey)}" placeholder="AIza… ou AQ.…" autocomplete="off"><button class="btn small ghost" id="show">👁</button></div>
       <label class="f">Modèle <small>(laisse tel quel ; il se règle tout seul si besoin)</small></label><input class="in" id="gm" value="${esc(s.geminiModel)}">
     </div>
     <div id="po" class="${s.provider === 'openai' ? '' : 'hidden'}">
@@ -247,7 +253,26 @@ function wizard(templates, prefill) {
   prefill ? stepAI() : step1();
 }
 
+/* ---------- brouillon : ce qui est déjà écrit est gardé si la création s'arrête ---------- */
+const DKEY = 'atelier-ebook-draft';
+const loadDraft = () => { try { return JSON.parse(localStorage.getItem(DKEY)) || null; } catch { return null; } };
+const clearDraft = () => localStorage.removeItem(DKEY);
+const draftCount = d => Object.keys(d?.parts || {}).length;
+function resumeDraft() {
+  const d = loadDraft(); if (!d) return;
+  const bg = document.createElement('div'); bg.className = 'modalbg'; bg.innerHTML = '<div class="modal"></div>'; document.body.appendChild(bg);
+  const close = () => bg.remove();
+  generate(d.o, bg.firstChild, close, () => { close(); wizard([], d.o); });
+}
+
 async function generate(o, m, close, back) {
+  // mêmes choix qu'avant : on reprend là où ça s'était arrêté
+  const key = JSON.stringify(o); let draft = loadDraft();
+  if (!draft || JSON.stringify(draft.o) !== key) draft = { o: JSON.parse(key), parts: {} };
+  const part = async (name, fn) => {
+    if (!draft.parts[name]) { draft.parts[name] = await fn(); draft.date = Date.now(); try { localStorage.setItem(DKEY, JSON.stringify(draft)); } catch {} }
+    return JSON.parse(JSON.stringify(draft.parts[name]));
+  };
   const opt = PAGE_OPTS[o.pages];
   const rv = o.review !== false, plus = rv ? ' (écriture + relecture)' : '';
   const steps = ['Plan du livre', 'Introduction' + plus, ...Array.from({ length: opt.chapters }, (_, i) => `Chapitre ${i + 1}` + plus), 'Conclusion' + plus, 'Vérification finale du livre' + (o.inspiration?.source ? ' + originalité' : ''), 'Photos', 'Mise en page'];
@@ -259,14 +284,17 @@ async function generate(o, m, close, back) {
   const opts = { ...o, chapters: opt.chapters, words: opt.words };
   try {
     mark(0, 'cur');
-    const outline = await makeOutline(opts);
-    if (!outline.chapters?.length) throw new Error('Le plan reçu est vide. Réessaie.');
+    const outline = await part('plan', async () => {
+      const r = await makeOutline(opts);
+      if (!r.chapters?.length) throw new Error('Le plan reçu est vide. Réessaie.');
+      return r;
+    });
     outline.chapters = outline.chapters.slice(0, opt.chapters);
     m.querySelector('#gt').textContent = outline.title;
     mark(0, 'done');
     // les chapitres réels peuvent être moins nombreux
     for (let i = outline.chapters.length; i < opt.chapters; i++) mark(2 + i, 'done');
-    const fixes = [];
+    const fixes = draft.fixes = draft.fixes || [];
     const check = async (label, data, dir) => {
       if (!rv) return data;
       const r = await reviewPart(opts, outline, label, data, dir);
@@ -274,26 +302,28 @@ async function generate(o, m, close, back) {
       return r.data;
     };
     mark(1, 'cur');
-    let intro = cleanParas(await writeIntro(opts, outline));
-    intro = cleanParas(await check('Introduction', intro, o.introDir)); mark(1, 'done');
+    const intro = await part('intro', async () => cleanParas(await check('Introduction', cleanParas(await writeIntro(opts, outline)), o.introDir))); mark(1, 'done');
     const chapters = new Array(outline.chapters.length);
-    let next = 0;
+    let next = 0, failed = null;
     const worker = async () => {
-      while (next < outline.chapters.length) {
+      while (!failed && next < outline.chapters.length) {
         const i = next++; mark(2 + i, 'cur');
+        const done = await part('ch' + i, async () => {
         let r = cleanSections(await writeChapter(opts, outline, i));
         // chapitre vide ou beaucoup trop court : on le réécrit une fois
         const words = JSON.stringify(r.sections).split(/\s+/).length;
         if (!r.sections.length || words < opts.words * 0.45) { const r2 = cleanSections(await writeChapter(opts, outline, i)); if (JSON.stringify(r2.sections).length > JSON.stringify(r.sections).length) r = r2; }
         if (!r.sections.length) throw new Error(`Le chapitre ${i + 1} est revenu vide. Réessaie.`);
-        r = cleanSections(await check(`Chapitre ${i + 1}`, r, o.chapterDir));
-        chapters[i] = { ...outline.chapters[i], sections: r.sections }; mark(2 + i, 'done');
+        return cleanSections(await check(`Chapitre ${i + 1}`, r, o.chapterDir));
+        });
+        chapters[i] = { ...outline.chapters[i], sections: done.sections }; mark(2 + i, 'done');
       }
     };
-    await Promise.all([worker(), worker()]);
+    // si un chapitre échoue, on laisse l'autre se terminer (il est gardé), puis on s'arrête
+    await Promise.all([worker(), worker()].map(w => w.catch(e => { failed = failed || e; })));
+    if (failed) throw failed;
     const ci = 2 + opt.chapters; mark(ci, 'cur');
-    let concl = cleanParas(await writeConclusion(opts, outline));
-    concl = cleanParas(await check('Conclusion', concl, o.conclusionDir)); mark(ci, 'done');
+    const concl = await part('conclusion', async () => cleanParas(await check('Conclusion', cleanParas(await writeConclusion(opts, outline)), o.conclusionDir))); mark(ci, 'done');
     // vérification finale : structure complète + contrôles automatiques
     mark(ci + 1, 'cur');
     const book = { title: outline.title, subtitle: outline.subtitle, intro_title: outline.intro_title, conclusion_title: outline.conclusion_title, chapters };
@@ -340,13 +370,14 @@ async function generate(o, m, close, back) {
     await document.fonts.ready;
     const project = { id: uid(), title: outline.title, subtitle: outline.subtitle, author: o.author, lang: o.lang, theme: o.theme, createdAt: Date.now(), credits, source: { ...o, inspiration: o.inspiration ? { brief: o.inspiration.brief, sourceTitle: o.inspiration.sourceTitle } : undefined }, review: { on: rv, date: Date.now(), fixes }, pages: [] };
     buildBook(project, { title: outline.title, subtitle: outline.subtitle, intro_title: outline.intro_title, intro: intro.paragraphs || [], chapters, conclusion_title: outline.conclusion_title, conclusion: concl.paragraphs || [] }, photos);
-    await saveProject(project);
+    await saveProject(project); clearDraft();
     mark(ci + 3, 'done');
     close(); toast(`eBook créé : ${project.pages.length} pages ✓` + (rv ? ` · relu et vérifié (${fixes.length} corrections)` : ''));
     location.hash = '#/edit/' + project.id;
   } catch (e) {
     console.error(e);
-    m.insertAdjacentHTML('beforeend', `<div class="notice">❌ ${esc(e.message)}</div><div class="row"><button class="btn primary" id="rt">Réessayer</button><button class="btn ghost" id="bk">Modifier mes choix</button></div>`);
+    m.insertAdjacentHTML('beforeend', `<div class="notice">❌ ${esc(e.message)}${draftCount(draft) ? '<br><b>Rien n\'est perdu</b> : ce qui est déjà écrit est gardé. Tu peux fermer et reprendre plus tard depuis le Tableau de bord.' : ''}</div><div class="row"><button class="btn primary" id="rt">${draftCount(draft) ? 'Reprendre' : 'Réessayer'}</button><button class="btn ghost" id="bk">Modifier mes choix</button><button class="btn ghost" id="cl">Fermer</button></div>`);
+    m.querySelector('#cl').onclick = () => { close(); route(); };
     m.querySelector('#rt').onclick = () => generate(o, m, close, back);
     m.querySelector('#bk').onclick = back;
   }

@@ -15,15 +15,15 @@ function parseJSON(txt) {
 
 /* ---------- choix automatique d'un modèle Gemini qui a du quota gratuit ---------- */
 const GBASE = 'https://generativelanguage.googleapis.com/v1beta/models';
-async function gfetch(model, body, key) {
-  return fetch(`${GBASE}/${encodeURIComponent(model)}:generateContent`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body) });
+async function gfetch(model, body, key, signal) {
+  return fetch(`${GBASE}/${encodeURIComponent(model)}:generateContent`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body), signal });
 }
 export async function listGeminiModels(key) {
   const r = await fetch(GBASE + '?pageSize=300', { headers: { 'x-goog-api-key': key } });
   if (!r.ok) { let m = ''; try { m = (await r.json()).error.message; } catch {} throw new Error('Clé Gemini refusée (' + r.status + '). ' + m); }
   const d = await r.json();
   const names = (d.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent')).map(m => m.name.replace('models/', ''))
-    .filter(n => /^gemini/.test(n) && !/image|tts|audio|live|embed|vision|robot|computer|native|veo|imagen/.test(n));
+    .filter(n => /^gemini/.test(n) && !/image|tts|audio|live|embed|vision|robot|computer|native|veo|imagen|omni|nano|transcribe|-latest$/.test(n));
   const ver = n => parseFloat((n.match(/(\d+(?:\.\d+)?)/) || [0, 0])[1]);
   const rank = n => (/flash-lite/.test(n) ? 2 : /flash/.test(n) ? 3 : /pro/.test(n) ? 1 : 0) * 100 + (/preview|exp|latest/.test(n) ? 0 : 50) + ver(n);
   return names.sort((a, b) => rank(b) - rank(a));
@@ -32,22 +32,38 @@ export async function listGeminiModels(key) {
 export const retryMs = msg => { const m = /retry in\s+(?:(\d+)h)?\s*(?:(\d+)m)?\s*(?:([\d.]+)s)?/i.exec(msg || ''); if (!m || !(m[1] || m[2] || m[3])) return null; return ((+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0)) * 1000; };
 // quota du jour épuisé (ou inexistant) pour ce modèle : inutile d'attendre, on change de modèle
 export const isNoQuota = msg => /limit:\s*0\b/.test(msg || '') || /per ?day/i.test(msg || '') || (retryMs(msg) ?? 0) > 70000;
-export async function findFreeModel(key, exclude = []) {
-  const tried = [];
-  for (const m of (await listGeminiModels(key)).filter(n => !exclude.includes(n)).slice(0, 12)) {
-    const r = await gfetch(m, { contents: [{ role: 'user', parts: [{ text: 'Réponds OK' }] }] }, key);
-    if (r.ok) return m;
-    tried.push(m);
-    if (r.status === 400 || r.status === 403) { let msg = ''; try { msg = (await r.json()).error.message; } catch {} if (/api key|API_KEY|permission/i.test(msg)) throw new Error('Clé Gemini refusée. ' + msg); }
+// quota épuisé : on note jusqu'à quand le modèle est bloqué (les quotas repartent vers 9 h, pas à minuit)
+const blockFor = (status, msg) => { const w = retryMs(msg); return status === 404 || /limit:\s*0\b/.test(msg) ? 864e5 : w > 70000 ? w + 60000 : 6 * 36e5; };
+const errMsg = async r => { try { return (await r.json()).error?.message || ''; } catch { return ''; } };
+export async function findFreeModel(s) {
+  const now = Date.now(), blocked = s.blocked = Object.fromEntries(Object.entries(s.blocked || {}).filter(([, t]) => t > now));
+  const list = (await listGeminiModels(s.geminiKey)).slice(0, 16);
+  for (const m of list.filter(n => !blocked[n])) {
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 30000);
+    try {
+      const r = await gfetch(m, { contents: [{ role: 'user', parts: [{ text: 'Réponds OK' }] }] }, s.geminiKey, ctl.signal);
+      if (r.ok) return m;
+      const msg = await errMsg(r);
+      if ((r.status === 400 || r.status === 403) && /api key|API_KEY|permission/i.test(msg)) throw Object.assign(new Error('Clé Gemini refusée. ' + msg), { fatal: true });
+      if (r.status === 404 || (r.status === 429 && isNoQuota(msg))) blocked[m] = Date.now() + blockFor(r.status, msg);
+    } catch (e) { if (e.fatal) throw e; } // modèle trop lent ou coupure : on essaie le suivant
+    finally { clearTimeout(t); }
   }
-  throw new Error('Aucun modèle Gemini gratuit disponible avec cette clé pour le moment (quota du jour épuisé). Réessaie demain, ou active la facturation sur aistudio.google.com.');
+  setSettings({ ...getSettings(), blocked });
+  const times = list.map(n => blocked[n]).filter(t => t && t - Date.now() < 23 * 36e5);
+  const when = times.length ? ' Réessaie après ' + new Date(Math.min(...times)).toLocaleString('fr-FR', { weekday: 'long', hour: '2-digit', minute: '2-digit' }) + '.' : ' Réessaie dans quelques minutes.';
+  throw new Error('Tous les modèles Gemini gratuits ont atteint leur limite pour le moment.' + when);
 }
-async function switchModel(s) {
-  const today = new Date().toDateString();
-  if (s.badDay !== today) { s.badModels = []; s.badDay = today; } // les quotas repartent chaque jour
-  s.badModels = [...new Set([...(s.badModels || []), s.geminiModel])];
-  const m = await findFreeModel(s.geminiKey, s.badModels);
-  s.geminiModel = m; setSettings(s); return m;
+let switching = null;
+async function switchModel(s, status = 429, msg = '') {
+  const failed = s.geminiModel;
+  // deux chapitres s'écrivent en même temps : un seul cherche le nouveau modèle, l'autre attend le résultat
+  while (switching) await switching.catch(() => {});
+  const cur = getSettings(); cur.blocked = { ...(cur.blocked || {}), [failed]: Date.now() + blockFor(status, msg) };
+  if (cur.geminiModel !== failed && !(cur.blocked[cur.geminiModel] > Date.now())) { setSettings(cur); s.geminiModel = cur.geminiModel; return s.geminiModel; }
+  switching = (async () => { cur.geminiModel = await findFreeModel(cur); setSettings(cur); })();
+  try { await switching; } finally { switching = null; }
+  s.geminiModel = cur.geminiModel; return s.geminiModel;
 }
 
 async function gemini(prompt, json, s, retry = 0) {
@@ -57,10 +73,9 @@ async function gemini(prompt, json, s, retry = 0) {
   if (!r.ok) {
     let msg = ''; try { msg = (await r.json()).error.message; } catch {}
     // modèle inconnu ou sans quota gratuit : on en cherche un autre
-    if ((r.status === 404 || (r.status === 429 && isNoQuota(msg))) && retry < 8) { await switchModel(s); return gemini(prompt, json, s, retry + 1); }
+    if ((r.status === 404 || (r.status === 429 && isNoQuota(msg))) && retry < 12) { await switchModel(s, r.status, msg); return gemini(prompt, json, s, retry + 1); }
     if ((r.status === 429 || r.status >= 500) && retry < 4) {
       const w = retryMs(msg); const wait = w ?? 4000 * (retry + 1);
-      if (wait > 70000) { await switchModel(s); return gemini(prompt, json, s, retry + 1); }
       await sleep(wait + 500); return gemini(prompt, json, s, retry + 1);
     }
     if (r.status === 400 || r.status === 403) throw new Error('Clé Gemini refusée. Vérifie-la dans Réglages. ' + msg);
@@ -275,7 +290,7 @@ async function webSearchNotes(prompt, s) {
     catch (e) { lastErr = e.name === 'AbortError' ? 'la recherche a pris trop de temps' : e.message; r = null; }
     finally { clearTimeout(t); }
     if (r && r.status !== 429 && r.status < 500) break;
-    if (r && r.status === 429) { let m = ''; try { m = (await r.clone().json()).error?.message || ''; } catch {} if (isNoQuota(m)) { if (!switched) { switched = true; try { await switchModel(s); continue; } catch {} } lastErr = 'quota gratuit de la recherche Google épuisé pour aujourd\'hui'; r = null; break; } }
+    if (r && r.status === 429) { let m = ''; try { m = (await r.clone().json()).error?.message || ''; } catch {} if (isNoQuota(m)) { if (!switched) { switched = true; try { await switchModel(s, 429, m); continue; } catch {} } lastErr = 'quota gratuit de la recherche Google épuisé pour aujourd\'hui'; r = null; break; } }
     if (r) { try { lastErr = r.status + ' ' + ((await r.clone().json()).error?.message || ''); } catch { lastErr = String(r.status); } }
     await sleep(5000 * (i + 1));
   }
