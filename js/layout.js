@@ -133,7 +133,7 @@ export function renderPage(page, project, index) {
 
 /* ---------- découpage du texte en pages ---------- */
 let meas = null;
-function measurer(project) {
+function measurer(project, style = {}) {
   if (!meas) {
     const host = document.createElement('div');
     host.className = 'page'; host.style.cssText = 'position:absolute;left:-10000px;top:0;visibility:hidden;height:auto;overflow:visible';
@@ -143,14 +143,16 @@ function measurer(project) {
   }
   const host = meas.parentElement;
   for (const [k, v] of Object.entries(pageVars({ role: 'text' }, project))) host.style.setProperty(k, v);
-  meas.style.fontSize = theme(project.theme).bodySize + 'px';
+  meas.style.fontSize = (style.fontSize || theme(project.theme).bodySize) + 'px';
+  meas.style.lineHeight = style.lineHeight || '';
+  meas.style.fontFamily = style.fontFamily ? `'${style.fontFamily}'` : '';
   return meas;
 }
 export const IMG_H = 190;
-const blockHtml = b => b.t === 'img' ? `<figure class="fig"><img src="${b.src}" alt="" style="height:${IMG_H}px"></figure>` : b.t === 'p' ? `<p${b.cont ? ' class="cont"' : ''}>${esc(b.x)}</p>` : `<${b.t}>${esc(b.x)}</${b.t}>`;
+const blockHtml = b => b.t === 'raw' ? b.x : b.t === 'img' ? `<figure class="fig"><img src="${b.src}" alt="" style="height:${IMG_H}px"></figure>` : b.t === 'p' ? `<p${b.cont ? ' class="cont"' : ''}>${esc(b.x)}</p>` : `<${b.t}>${esc(b.x)}</${b.t}>`;
 
-export function paginate(blocks, project) {
-  const m = measurer(project);
+export function paginate(blocks, project, style) {
+  const m = measurer(project, style);
   const fits = list => { m.innerHTML = list.map(blockHtml).join(''); return m.offsetHeight <= FRAME.h; };
   const pages = []; let cur = [];
   const flush = () => {
@@ -187,6 +189,52 @@ function textPages(blocks, project) {
     textEl('body', html, FRAME.x, FRAME.y, FRAME.w, FRAME.h + 20, { fontSize: theme(project.theme).bodySize }),
     textEl('pagenum', '', 0, 796, W, 20, roleStyle('pagenum', theme(project.theme)))
   ], { color: theme(project.theme).bg }));
+}
+
+/* ---------- illustrer un livre déjà créé ---------- */
+// Découpe les pages de texte de chaque chapitre en blocs, avec les endroits où mettre une image
+export function chapterSpots(project) {
+  const out = []; let cur = null;
+  project.pages.forEach(p => {
+    if (p.role === 'chapter') { out.push(cur = { page: p, title: strip(p.els.find(e => e.role === 'chaptitle')?.html), pages: [] }); return; }
+    // la conclusion commence par un grand titre : elle ne fait pas partie du chapitre
+    const body = p.els.find(e => e.role === 'body');
+    if (!cur || p.role !== 'text' || !body || /^\s*<h2/i.test(body.html)) { cur = null; return; }
+    cur.pages.push(p);
+  });
+  for (const c of out) {
+    c.simple = c.pages.length > 0 && c.pages.every(p => p.els.every(e => e.role === 'body' || e.role === 'pagenum') && p.els.filter(e => e.role === 'body').length === 1);
+    c.blocks = [];
+    for (const p of c.pages) {
+      const d = document.createElement('div'); d.innerHTML = p.els.find(e => e.role === 'body')?.html || '';
+      for (const n of [...d.childNodes]) {
+        if (n.nodeType === 3) { if (n.textContent.trim()) c.blocks.push({ t: 'p', x: n.textContent.trim() }); continue; }
+        if (n.nodeType !== 1) continue;
+        const tag = n.tagName.toLowerCase(), last = c.blocks[c.blocks.length - 1];
+        const plain = !n.children.length && !n.getAttribute('style');
+        if (tag === 'p' && n.classList.contains('cont') && plain && last?.t === 'p') last.x += ' ' + n.textContent.trim();
+        else if (/^(p|h[1-4])$/.test(tag) && plain) { if (n.textContent.trim()) c.blocks.push({ t: tag, x: n.textContent.trim() }); }
+        else c.blocks.push({ t: 'raw', x: n.outerHTML, fig: tag === 'figure' || !!n.querySelector('img') });
+      }
+    }
+    // un endroit par partie : juste après son premier paragraphe
+    c.figs = c.blocks.filter(b => b.fig).length;
+    c.spots = [];
+    let head = c.title, open = true, spot = null;
+    c.blocks.forEach((b, i) => {
+      if (/^h/.test(b.t)) { head = b.x; open = true; spot = null; }
+      else if (b.fig && spot) { c.spots.splice(c.spots.indexOf(spot), 1); spot = null; }
+      else if (open && !b.fig) { c.spots.push(spot = { at: i, head }); open = false; }
+    });
+  }
+  return out;
+}
+// images : [{ at, src }] ; refait les pages du chapitre
+export function reflowChapter(project, c, images) {
+  const blocks = c.blocks.flatMap((b, i) => { const im = images.find(x => x.at === i); return im ? [b, { t: 'img', src: im.src }] : [b]; });
+  const first = c.pages[0], body = first.els.find(e => e.role === 'body');
+  const pages = paginate(blocks, project, body.style).map(html => ({ ...first, id: uid(), bg: { ...first.bg }, els: first.els.map(e => ({ ...e, id: uid(), style: { ...e.style }, ...(e === body ? { html, x: FRAME.x, y: FRAME.y, w: FRAME.w, h: FRAME.h + 20 } : {}) })) }));
+  project.pages.splice(project.pages.indexOf(first), c.pages.length, ...pages);
 }
 
 /* ---------- construction complète de l'eBook ---------- */

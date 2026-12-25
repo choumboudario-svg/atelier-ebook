@@ -128,7 +128,7 @@ ${o.audience ? 'Public visé : ' + o.audience + '.' : ''}
 Nombre de chapitres : exactement ${o.chapters}.
 ${o.chapterDir ? 'Consignes pour les chapitres : ' + o.chapterDir : ''}
 ${o.inspiration?.brief ? 'Inspiration tirée de la veille concurrentielle (sers-t\'en pour faire MIEUX et DIFFÉRENT, ne copie jamais un livre existant, ni ses titres ni ses phrases) : ' + o.inspiration.brief : ''}
-Donne aussi pour la couverture et chaque chapitre une courte recherche de photo EN ANGLAIS (2 à 4 mots concrets décrivant des objets, des lieux ou des paysages, sans personnes, ex. "champagne glasses fireworks").
+Donne aussi pour la couverture et chaque chapitre 2 ou 3 recherches de photo EN ANGLAIS, de la plus précise à la plus générale, séparées par des virgules, 1 à 3 mots simples chacune (objets, lieux ou paysages, sans personnes, ex. "champagne glasses, champagne, fireworks").
 JSON : {"title":"titre accrocheur","subtitle":"sous-titre qui promet un résultat","cover_query":"...","intro_title":"...","chapters":[{"title":"...","summary":"de quoi parle le chapitre","image_query":"..."}],"conclusion_title":"..."}`, { json: true });
 }
 
@@ -151,7 +151,7 @@ Titre du chapitre : "${c.title}". Contenu attendu : ${c.summary}.
 Autres chapitres (ne pas répéter leur contenu) : ${outline.chapters.filter((_, j) => j !== i).map(x => x.title).join(' ; ')}.
 ${STYLE(o)} Environ ${o.words} mots, découpés en 3 à 5 parties avec un intertitre chacune.
 ${o.chapterDir ? 'Consignes : ' + o.chapterDir : ''}
-Pour chaque partie, donne aussi "image_query" : 2 à 4 mots EN ANGLAIS décrivant une photo qui illustre exactement cette partie (objets, lieux, scènes concrètes, sans personnes reconnaissables).
+Pour chaque partie, donne aussi "image_query" : des recherches de photo EN ANGLAIS, de la plus précise à la plus générale, séparées par des virgules, 1 à 3 mots simples chacune (ex : "fried chicken wings, fried chicken, chicken"), qui illustrent exactement cette partie (objets, lieux, scènes concrètes, sans personnes reconnaissables ; mots sans double sens, ex. "kitchen sponge" et pas "sponge" ; la dernière recherche reste dans le thème du livre).
 JSON : {"sections":[{"heading":"intertitre","image_query":"...","paragraphs":["...","..."]}]}`, { json: true });
 }
 
@@ -235,6 +235,8 @@ ${JSON.stringify({ [key]: data[key] })}`, { json: true });
   } catch { return { data, fixes: [], failed: true }; }
   const ok = Array.isArray(r?.[key]) && r[key].length && wordCount(r[key]) >= wordCount(data[key]) * 0.7;
   if (!ok) return { data, fixes: [], failed: true };
+  // la relecture perd parfois les mots de recherche des photos : on remet ceux d'origine
+  if (key === 'sections') r[key].forEach((s, i) => { if (s && !s.image_query) s.image_query = (data[key].find(x => x.heading === s.heading) || data[key][i])?.image_query || ''; });
   return { data: { ...data, [key]: r[key] }, fixes: Array.isArray(r.fixes) ? r.fixes.map(String) : [] };
 }
 
@@ -371,6 +373,15 @@ Interdit : reprendre des phrases, des titres de chapitres, des listes ou des exe
 const norm = t => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(Boolean);
 export function shingles(text, n = 7) { const w = norm(text), s = new Set(); for (let i = 0; i + n <= w.length; i++) s.add(w.slice(i, i + n).join(' ')); return s; }
 export function overlap(text, srcSet, n = 7) { const w = norm(text); if (w.length < n) return 0; let hit = 0, tot = 0; for (let i = 0; i + n <= w.length; i++) { tot++; if (srcSet.has(w.slice(i, i + n).join(' '))) hit++; } return tot ? hit / tot : 0; }
+
+// Mots de recherche de photos pour un livre déjà écrit (un seul appel à l'IA)
+export async function imageQueries(title, items) {
+  const r = await ask(`Voici les parties d'un eBook intitulé "${title}". Pour CHAQUE ligne, donne des recherches de photo EN ANGLAIS, de la plus précise à la plus générale, séparées par des virgules, 1 à 3 mots simples chacune (ex : "fried chicken wings, fried chicken, chicken") qui illustrent cette partie (objets, lieux, scènes concrètes, sans personnes reconnaissables ; mots sans double sens, ex. "kitchen sponge" et pas "sponge" ; la dernière recherche reste dans le thème du livre).
+Donne aussi "cover" : la même chose pour le sujet du livre entier.
+JSON : {"cover":"...","items":["une chaîne par ligne, même ordre, exactement ${items.length}"]}
+${JSON.stringify(items)}`, { json: true });
+  return { cover: String(r?.cover || ''), items: items.map((_, i) => String(r?.items?.[i] || '')) };
+}
 
 export async function rewriteOriginal(paragraph, lang) {
   const r = await ask(`Ce paragraphe ressemble trop à un livre existant. Réécris-le ENTIÈREMENT avec tes propres mots, une autre formulation et, si possible, un autre exemple, en gardant l'idée utile. Langue : ${LANGS[lang]}. Même longueur environ. Réponds seulement avec le nouveau paragraphe, sans guillemets.

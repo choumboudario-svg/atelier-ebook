@@ -1,5 +1,5 @@
 import { listProjects, getProject, saveProject, deleteProject, uid, getSettings, setSettings, hasAI } from './store.js';
-import { THEMES, theme, searchPhotos, urlToDataURL } from './themes.js';
+import { THEMES, theme, findPhoto, mapLimit, spread } from './themes.js';
 import { renderPage, buildBook, blankProject, esc, L, FRAME, IMG_H } from './layout.js';
 import { suggestTitles, makeOutline, writeIntro, writeChapter, writeConclusion, testAI, LANGS, reviewPart, reviewStructure, cleanParas, cleanSections, shingles, overlap, rewriteOriginal } from './ai.js';
 import { openEditor } from './editor.js';
@@ -343,27 +343,23 @@ async function generate(o, m, close, back) {
     outline.chapters.forEach((c, i) => c.title = chapters[i].title);
     mark(ci + 1, 'done');
     mark(ci + 2, 'cur');
-    const credits = [], used = new Set(), photos = { cover: '', chapters: [] };
-    const pick = async (q, shape, aspect = 0, max = 1400) => {
-      try {
-        let r = (await searchPhotos(q, 1, shape)).filter(x => !used.has(x.id)); if (!r.length) r = (await searchPhotos(q)).filter(x => !used.has(x.id)); if (!r.length) return '';
-        const ph = r[Math.floor(Math.random() * Math.min(4, r.length))]; used.add(ph.id);
-        const src = await urlToDataURL(ph.full, max, aspect); credits.push({ ...ph.credit, src }); return src;
-      } catch { return ''; }
-    };
-    photos.cover = await pick(outline.cover_query || o.subject, 'tall');
-    for (const c of outline.chapters) photos.chapters.push(await pick(c.image_query || c.title, 'wide'));
+    const credits = [], used = new Set(), photos = { cover: '', chapters: [] }, jobs = [];
+    const general = [outline.cover_query || o.subject];
+    jobs.push({ q: general, opt: { shape: 'tall' }, set: x => photos.cover = x });
     // images dans le texte : réparties sur les parties de chaque chapitre
     const nImg = Number(o.images ?? 2);
-    if (nImg > 0) for (const ch of chapters) {
+    chapters.forEach((ch, i) => {
+      const cq = outline.chapters[i].image_query || '';
+      jobs.push({ q: [cq, ch.title, ...general], opt: { shape: 'wide' }, set: x => photos.chapters[i] = x });
       const secs = ch.sections || [];
-      const idx = secs.length <= nImg ? secs.map((_, i) => i) : Array.from({ length: nImg }, (_, k) => Math.round(k * (secs.length - 1) / Math.max(1, nImg - 1)));
-      for (const i of [...new Set(idx)]) {
-        const sct = secs[i];
-        const img = await pick(sct.image_query || sct.heading || ch.title, 'wide', FRAME.w / IMG_H, 1000);
-        if (img) sct.image = img;
-      }
-    }
+      spread(secs.length, nImg).forEach(k => jobs.push({ q: [secs[k].image_query, cq, secs[k].heading, ...general], opt: { shape: 'wide', aspect: FRAME.w / IMG_H, max: 1000 }, set: x => secs[k].image = x }));
+    });
+    let got = 0;
+    await mapLimit(jobs, 3, async j => {
+      const r = await findPhoto(j.q, { ...j.opt, used }).catch(() => null);
+      if (r) { j.set(r.src); credits.push(r.credit); got++; }
+      lis[ci + 2].textContent = `Photos (${got} / ${jobs.length})`;
+    });
     mark(ci + 2, 'done'); mark(ci + 3, 'cur');
     const t = theme(o.theme);
     await Promise.all([document.fonts.load(`16px "${t.body}"`), document.fonts.load(`bold 16px "${t.title}"`), document.fonts.load(`italic 16px "${t.body}"`)]).catch(() => {});
@@ -373,6 +369,7 @@ async function generate(o, m, close, back) {
     await saveProject(project); clearDraft();
     mark(ci + 3, 'done');
     close(); toast(`eBook créé : ${project.pages.length} pages ✓` + (rv ? ` · relu et vérifié (${fixes.length} corrections)` : ''));
+    if (got < jobs.length) toast(`${got} photos trouvées sur ${jobs.length}. Pour compléter : onglet Pages → « Illustrer le livre ».`, true);
     location.hash = '#/edit/' + project.id;
   } catch (e) {
     console.error(e);

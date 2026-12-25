@@ -48,9 +48,12 @@ export async function searchPhotos(q, page = 1, shape = '') {
   return res;
 }
 
+let ovBlocked = 0; // Openverse limite les recherches : après un refus, on ne perd plus de temps avec
 async function searchOpenverse(q, page = 1, shape = '') {
+  if (Date.now() < ovBlocked) throw new Error('Aucune photo trouvée. Essaie avec un ou deux mots simples en anglais.');
   const u = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&page_size=20&page=${page}&license_type=commercial,modification&mature=false&category=photograph${shape ? '&aspect_ratio=' + shape : ''}`;
   const r = await fetch(u);
+  if (r.status === 429) ovBlocked = Date.now() + 36e5;
   if (!r.ok) throw new Error('Recherche photo indisponible pour le moment (' + r.status + '). Réessaie plus tard ou importe tes images.');
   const d = await r.json();
   return (d.results || []).map(x => ({
@@ -60,6 +63,45 @@ async function searchOpenverse(q, page = 1, shape = '') {
     credit: { title: x.title || 'Photo', creator: x.creator || 'Inconnu', license: ('CC ' + (x.license || '').toUpperCase() + ' ' + (x.license_version || '')).trim(), url: x.foreign_landing_url || '' }
   }));
 }
+
+/* ---------- recherche automatique : on élargit les mots jusqu'à trouver ---------- */
+const found = new Map();
+async function searchRetry(q, shape) {
+  const k = shape + '|' + q; if (found.has(k)) return found.get(k);
+  for (let i = 0; i < 2; i++) {
+    try { const r = await searchWikimedia(q, 1, shape); found.set(k, r); return r; }
+    catch { await new Promise(r => setTimeout(r, 1500)); }
+  }
+  try { return await searchOpenverse(q, 1, shape); } catch { return []; }
+}
+export function photoVariants(queries) {
+  const base = queries.flatMap(q => String(q || '').split(/[,;|\n]/)).map(q => q.replace(/["'’]/g, ' ').replace(/\b(close[- ]?up|photo(graph)?|picture|image)\b/gi, '').replace(/\s+/g, ' ').trim().toLowerCase()).filter(Boolean);
+  // « golden crispy chicken wings » ne donne rien : « chicken wings » oui
+  const short = q => { const w = q.split(' '); return w.length > 2 ? [w.slice(0, 2).join(' '), w.slice(-2).join(' ')] : []; };
+  return [...new Set([...base, ...base.flatMap(short)])]; // d'abord les mots exacts, ensuite les versions raccourcies
+}
+// Renvoie { src, credit } ou null. queries : de la plus précise à la plus générale.
+export async function findPhoto(queries, { shape = 'wide', aspect = 0, max = 1400, used = new Set() } = {}) {
+  for (const q of photoVariants(queries).slice(0, 9)) {
+    let tries = 0;
+    // les photos dont le titre contient les mots cherchés passent devant
+    const words = q.split(' ').map(w => w.replace(/s$/, '')), score = ph => words.filter(w => ph.credit.title.toLowerCase().includes(w)).length;
+    for (const ph of [...await searchRetry(q, shape)].sort((a, b) => score(b) - score(a))) {
+      if (used.has(ph.id)) continue;
+      if (/bacteri|microscop|micrograph|histolog|\b(map|logo|diagram|chart|screenshot|coat of arms|stamp|scan)\b/i.test(ph.credit.title) && !/bacteri|microscop|map|logo|diagram|chart|stamp/i.test(q)) continue;
+      if (tries++ >= 3) break;
+      used.add(ph.id);
+      const src = await urlToDataURL(ph.full, max, aspect);
+      if (src.startsWith('data:')) return { src, credit: { ...ph.credit, src } };
+    }
+  }
+  return null;
+}
+// Plusieurs recherches à la fois, sans surcharger la banque de photos
+export async function mapLimit(list, n, fn) {
+  let i = 0; await Promise.all(Array.from({ length: n }, async () => { while (i < list.length) { const k = i++; await fn(list[k], k); } }));
+}
+export const spread = (len, n) => n <= 0 ? [] : len <= n ? Array.from({ length: len }, (_, i) => i) : n === 1 ? [0] : [...new Set(Array.from({ length: n }, (_, k) => Math.round(k * (len - 1) / (n - 1))))];
 
 export function aiImageUrl(prompt, w = 768, h = 1024) {
   return `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=${w}&height=${h}&nologo=true&seed=${Math.floor(Math.random() * 1e6)}`;

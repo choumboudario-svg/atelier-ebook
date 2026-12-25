@@ -1,7 +1,7 @@
 import { saveProject, uid, getSettings } from './store.js';
-import { THEMES, FONTS, COLORS, theme, searchPhotos, aiImageUrl, fileToDataURL, urlToDataURL } from './themes.js';
-import { renderPage, styleEl, applyTheme, textEl, imgEl, shapeEl, newPage, chapterPage, blankTextPage, refreshCredits, W, H, FRAME, L, esc } from './layout.js';
-import { rewrite, writeFree, proofPage } from './ai.js';
+import { THEMES, FONTS, COLORS, theme, searchPhotos, aiImageUrl, fileToDataURL, urlToDataURL, findPhoto, mapLimit, spread } from './themes.js';
+import { renderPage, styleEl, applyTheme, textEl, imgEl, shapeEl, newPage, chapterPage, blankTextPage, refreshCredits, chapterSpots, reflowChapter, IMG_H, W, H, FRAME, L, esc } from './layout.js';
+import { rewrite, writeFree, proofPage, imageQueries } from './ai.js';
 import { exportPDF, exportEPUB, exportPNG, exportAllPNG, exportMockup, exportJSON } from './export.js';
 import { toast, busy } from './ui.js';
 
@@ -399,6 +399,7 @@ export function openEditor(root, project, { onBack, onSaveTemplate }) {
       panel.innerHTML = `<h3>Ajouter une page</h3>
         <button class="tile" data-np="text">📄 Page de texte</button><button class="tile" data-np="chapter">🔖 Page de chapitre</button>
         <button class="tile" data-np="blank">⬜ Page libre</button><button class="tile" data-np="toc">📋 Sommaire automatique</button>
+        <button class="btn primary" id="illu" style="width:100%;margin-top:8px">🖼️ Illustrer le livre</button>
         <button class="btn primary" id="proof" style="width:100%;margin-top:8px">✅ Relire et corriger tout le livre</button>
         ${project.review?.fixes ? `<button class="btn ghost" id="rep" style="width:100%;margin-top:8px">📋 Rapport de relecture (${project.review.fixes.length})</button>` : ''}
         <button class="btn ghost" id="cred" style="width:100%;margin:8px 0 18px">Mettre à jour les crédits photos</button>
@@ -407,11 +408,57 @@ export function openEditor(root, project, { onBack, onSaveTemplate }) {
       panel.querySelectorAll('[data-np]').forEach(b => b.onclick = () => { addPage(b.dataset.np); openTab('pages'); });
       panel.querySelectorAll('[data-go]').forEach(b => b.onclick = () => { st.pageId = b.dataset.go; renderAll(); scrollToPage(b.dataset.go); });
       panel.querySelector('#proof').onclick = () => proofBook();
+      panel.querySelector('#illu').onclick = () => illustrateBook();
       const rb = panel.querySelector('#rep'); if (rb) rb.onclick = () => showReport();
       panel.querySelector('#cred').onclick = () => { change(() => refreshCredits(project)); openTab('pages'); toast('Crédits mis à jour ✓'); };
     }
   }
   root.querySelectorAll('.tools button').forEach(b => b.onclick = () => openTab(b.dataset.tab));
+
+  /* ---------- images dans tout le livre ---------- */
+  async function illustrateBook() {
+    if (st.editing) finishEdit();
+    if (!confirm('Ajouter 2 photos libres de droits dans chaque chapitre, plus celles qui manquent sur la couverture et les ouvertures de chapitre ? Tu pourras annuler avec Ctrl+Z.')) return;
+    const before = snap(), done = busy("L'IA choisit les photos…");
+    try {
+      const caps = chapterSpots(project), cover = project.pages.find(p => p.role === 'cover'), jobs = [];
+      let skipped = 0;
+      for (const c of caps) {
+        if (!c.page.els.some(e => e.type === 'image')) jobs.push({ label: 'Chapitre : ' + c.title, chapter: c });
+        if (!c.simple) { if (c.pages.length) skipped++; continue; }
+        spread(c.spots.length, 2 - c.figs).forEach(k => jobs.push({ label: `${c.title} — ${c.spots[k].head}`, inText: c, at: c.spots[k].at }));
+      }
+      if (cover && !cover.bg?.image) jobs.push({ label: 'Couverture : ' + project.title, cover: true });
+      const extra = skipped ? ` ${skipped} chapitre(s) que tu as modifié(s) à la main n'ont pas été touchés dans le texte.` : '';
+      if (!jobs.length) return toast('Rien à ajouter : le livre a déjà ses images.' + extra);
+      const qs = await imageQueries(project.title, jobs.map(j => j.label));
+      const used = new Set(), have = new Set((project.credits || []).map(c => c.url).filter(Boolean)), credits = [];
+      let n = 0, got = 0;
+      await mapLimit(jobs, 3, async (j, i) => {
+        const opt = j.inText ? { shape: 'wide', aspect: FRAME.w / IMG_H, max: 1000 } : { shape: j.cover ? 'tall' : 'wide' };
+        let r = null;
+        for (let k = 0; k < 4; k++) { r = await findPhoto([qs.items[i], qs.cover], { ...opt, used }).catch(() => null); if (!r || !have.has(r.credit.url)) break; r = null; }
+        if (r) { j.src = r.src; credits.push(r.credit); got++; }
+        done.set(`Photos : ${++n} / ${jobs.length}…`);
+      });
+      if (!got) throw new Error('Aucune photo trouvée. Vérifie ta connexion Internet, puis réessaie.');
+      for (const j of jobs) {
+        if (!j.src) continue;
+        if (j.cover) cover.bg = { ...cover.bg, image: j.src, overlay: theme(project.theme).overlay };
+        if (j.chapter) {
+          const p = j.chapter.page, y = { chapnum: 480, chaptitle: 516, chapsum: 650 };
+          p.els.forEach(e => { if (y[e.role] && e.y < y[e.role]) e.y = y[e.role]; });
+          p.els.unshift(imgEl(j.src, 0, 0, W, 440));
+        }
+      }
+      for (const c of caps) { const im = jobs.filter(j => j.inText === c && j.src); if (im.length) reflowChapter(project, c, im); }
+      project.credits = [...(project.credits || []), ...credits]; refreshCredits(project);
+      pushUndo(before);
+      if (!project.pages.some(p => p.id === st.pageId)) st.pageId = project.pages[0].id;
+      save(); renderAll(); renderCtx(); openTab('pages');
+      toast(`${got} photo(s) ajoutée(s) sur ${jobs.length} ✓` + extra);
+    } catch (e) { project.pages = JSON.parse(before); renderAll(); toast(e.message, true); } finally { done(); }
+  }
 
   /* ---------- relecture complète ---------- */
   const PROOF_ROLES = ['body', 'free', 'title', 'subtitle', 'chaptitle', 'chapsum'];
