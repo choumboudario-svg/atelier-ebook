@@ -6,6 +6,7 @@ import { openEditor } from './editor.js';
 import { viewVeille } from './veille.js';
 import { exportJSON } from './export.js';
 import { toast, busy } from './ui.js';
+import { translateProject, openTranslate, FLAGS, LANG_NAMES } from './translate.js';
 
 const app = document.getElementById('app');
 let editor = null;
@@ -45,9 +46,9 @@ async function shell(active, html) {
 
 function bookCard(p) {
   const d = document.createElement('div'); d.className = 'book';
-  d.innerHTML = `<div class="thumb"></div><div class="name" title="${esc(p.title)}">${esc(p.title)}</div><div class="date">Modifié le ${fmtDate(p.updatedAt)} · ${p.pages.length} pages</div>
+  d.innerHTML = `<div class="thumb"></div><div class="name" title="${esc(p.title)}">${esc(p.title)}</div><div class="date">${FLAGS[p.lang || 'fr'] || ''} Modifié le ${fmtDate(p.updatedAt)} · ${p.pages.length} pages</div>
     <div class="acts">${p.isTemplate ? '<button class="btn small primary" data-a="use">Utiliser</button>' : '<button class="btn small primary" data-a="open">Ouvrir</button>'}
-    <button class="btn small ghost" data-a="dup">Dupliquer</button><button class="btn small ghost" data-a="json" title="Sauvegarde">💾</button><button class="btn small danger" data-a="del" title="Supprimer">🗑</button></div>`;
+    ${p.isTemplate ? '' : '<button class="btn small ghost" data-a="tr">🌍 Traduire</button>'}<button class="btn small ghost" data-a="dup">Dupliquer</button><button class="btn small ghost" data-a="json" title="Sauvegarde">💾</button><button class="btn small danger" data-a="del" title="Supprimer">🗑</button></div>`;
   const th = d.querySelector('.thumb');
   if (p.pages[0]) { const pg = renderPage(p.pages[0], p, 0); const k = 200 / 842; pg.style.transform = `scale(${k})`; pg.style.transformOrigin = '0 0'; const box = document.createElement('div'); box.style.cssText = `width:${595 * k}px;height:200px;overflow:hidden`; box.appendChild(pg); th.appendChild(box); }
   th.onclick = () => p.isTemplate ? fromTemplate(p) : (location.hash = '#/edit/' + p.id);
@@ -56,6 +57,7 @@ function bookCard(p) {
     if (a === 'open') location.hash = '#/edit/' + p.id;
     if (a === 'use') fromTemplate(p);
     if (a === 'json') exportJSON(p);
+    if (a === 'tr') openTranslate(p, () => route());
     if (a === 'dup') { const c = JSON.parse(JSON.stringify(p)); c.id = uid(); c.title = p.title + ' (copie)'; c.createdAt = Date.now(); await saveProject(c); route(); toast('Copie créée ✓'); }
     if (a === 'del') { if (confirm(`Supprimer « ${p.title} » ? Cette action est définitive.`)) { await deleteProject(p.id); route(); toast('Supprimé'); } }
   };
@@ -211,6 +213,8 @@ function wizard(templates, prefill) {
         <div id="sugg"></div>
         <label class="f">Nombre de pages *</label><div class="chips" id="pgs">${Object.entries(PAGE_OPTS).map(([k, v]) => `<button class="chip ${o.pages === k ? 'on' : ''}" data-v="${k}">${v.label}</button>`).join('')}</div>
         <label class="f">Langue *</label><div class="chips" id="lgs">${Object.entries({ fr: '🇫🇷 Français', en: '🇺🇸 English', de: '🇩🇪 Deutsch', es: '🇪🇸 Español', it: '🇮🇹 Italiano', pt: '🇵🇹 Português' }).map(([k, v]) => `<button class="chip ${o.lang === k ? 'on' : ''}" data-v="${k}">${v}</button>`).join('')}</div>
+        <label class="f">Traduire aussi en <small>(facultatif, plusieurs choix possibles)</small></label><div class="chips" id="als">${Object.keys(LANGS).map(k => `<button class="chip ${(o.also || []).includes(k) ? 'on' : ''} ${k === o.lang ? 'hidden' : ''}" data-v="${k}">${FLAGS[k]} ${LANG_NAMES[k]}</button>`).join('')}</div>
+        <small class="muted">Une copie du livre par langue, adaptée au pays, avec le même design. Chaque langue utilise quelques demandes en plus.</small>
         <label class="f">Design</label>${themeGrid(o.theme)}
         <div class="box">
           <label class="f">Ton d'écriture</label><div class="chips" id="tns">${TONES.map(t => `<button class="chip ${o.tone === t ? 'on' : ''}" data-v="${t}">${t}</button>`).join('')}</div>
@@ -231,7 +235,8 @@ function wizard(templates, prefill) {
     const sj = m.querySelector('#sj'), cnt = m.querySelector('#cnt');
     let pt; sj.oninput = () => { o.subject = sj.value; cnt.textContent = sj.value.length; clearTimeout(pt); pt = setTimeout(preview, 300); };
     cnt.textContent = sj.value.length;
-    const chips = (id, key) => m.querySelectorAll(`#${id} .chip`).forEach(b => b.onclick = () => { o[key] = b.dataset.v; m.querySelectorAll(`#${id} .chip`).forEach(x => x.classList.toggle('on', x === b)); if (key === 'lang') preview(); });
+    const chips = (id, key) => m.querySelectorAll(`#${id} .chip`).forEach(b => b.onclick = () => { o[key] = b.dataset.v; m.querySelectorAll(`#${id} .chip`).forEach(x => x.classList.toggle('on', x === b)); if (key === 'lang') { m.querySelectorAll('#als .chip').forEach(x => x.classList.toggle('hidden', x.dataset.v === o.lang)); preview(); } });
+    m.querySelectorAll('#als .chip').forEach(b => b.onclick = () => { const s = new Set(o.also || []); s.has(b.dataset.v) ? s.delete(b.dataset.v) : s.add(b.dataset.v); o.also = [...s]; b.classList.toggle('on', s.has(b.dataset.v)); });
     chips('pgs', 'pages'); chips('lgs', 'lang'); chips('tns', 'tone'); chips('ims', 'images');
     m.querySelector('#magic').onclick = async () => {
       if (!sj.value.trim()) return toast('Écris d\'abord une idée de sujet.', true);
@@ -276,6 +281,8 @@ async function generate(o, m, close, back) {
   const opt = PAGE_OPTS[o.pages];
   const rv = o.review !== false, plus = rv ? ' (écriture + relecture)' : '';
   const steps = ['Plan du livre', 'Introduction' + plus, ...Array.from({ length: opt.chapters }, (_, i) => `Chapitre ${i + 1}` + plus), 'Conclusion' + plus, 'Vérification finale du livre' + (o.inspiration?.source ? ' + originalité' : ''), 'Photos', 'Mise en page'];
+  const also = (o.also || []).filter(k => k !== o.lang && LANGS[k]);
+  also.forEach(k => steps.push('Traduction : ' + LANG_NAMES[k]));
   m.innerHTML = `<header><div><h2>✨ Création de ton eBook…</h2><div class="dots">Ne ferme pas cette page</div></div></header>
     <h3 id="gt" style="margin:0">${esc(o.subject)}</h3><div class="progress"><i id="gp"></i></div><ol class="steps" id="gs">${steps.map(s => `<li>${s}</li>`).join('')}</ol>`;
   const lis = m.querySelectorAll('#gs li');
@@ -368,9 +375,17 @@ async function generate(o, m, close, back) {
     buildBook(project, { title: outline.title, subtitle: outline.subtitle, intro_title: outline.intro_title, intro: intro.paragraphs || [], chapters, conclusion_title: outline.conclusion_title, conclusion: concl.paragraphs || [] }, photos);
     await saveProject(project); clearDraft();
     mark(ci + 3, 'done');
+    // le livre est déjà enregistré : si une traduction échoue, rien n'est perdu
+    let trFail = '';
+    for (let k = 0; k < also.length && !trFail; k++) {
+      const li = lis[ci + 4 + k]; mark(ci + 4 + k, 'cur');
+      try { await translateProject(project, also[k], { onProgress: (i, n) => li.textContent = `Traduction : ${LANG_NAMES[also[k]]} (${i} / ${n})` }); mark(ci + 4 + k, 'done'); }
+      catch (e) { console.error(e); trFail = e.message; }
+    }
     close(); toast(`eBook créé : ${project.pages.length} pages ✓` + (rv ? ` · relu et vérifié (${fixes.length} corrections)` : ''));
     if (got < jobs.length) toast(`${got} photos trouvées sur ${jobs.length}. Pour compléter : onglet Pages → « Illustrer le livre ».`, true);
-    location.hash = '#/edit/' + project.id;
+    if (trFail) toast('Le livre est prêt, mais une traduction s\'est arrêtée. ' + trFail + ' Relance-la dans Mes eBooks avec « 🌍 Traduire ».', true);
+    location.hash = also.length ? '#/ebooks' : '#/edit/' + project.id;
   } catch (e) {
     console.error(e);
     m.insertAdjacentHTML('beforeend', `<div class="notice">❌ ${esc(e.message)}${draftCount(draft) ? '<br><b>Rien n\'est perdu</b> : ce qui est déjà écrit est gardé. Tu peux fermer et reprendre plus tard depuis le Tableau de bord.' : ''}</div><div class="row"><button class="btn primary" id="rt">${draftCount(draft) ? 'Reprendre' : 'Réessayer'}</button><button class="btn ghost" id="bk">Modifier mes choix</button><button class="btn ghost" id="cl">Fermer</button></div>`);

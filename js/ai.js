@@ -125,6 +125,7 @@ export async function makeOutline(o) {
   return ask(`Tu es un auteur à succès et un expert du sujet. Crée le plan détaillé d'un eBook.
 Langue d'écriture : ${LANGS[o.lang]}. Sujet : "${o.subject}". Ton : ${o.tone}.
 ${o.audience ? 'Public visé : ' + o.audience + '.' : ''}
+${localRule(o.lang)}
 Nombre de chapitres : exactement ${o.chapters}.
 ${o.chapterDir ? 'Consignes pour les chapitres : ' + o.chapterDir : ''}
 ${o.inspiration?.brief ? 'Inspiration tirée de la veille concurrentielle (sers-t\'en pour faire MIEUX et DIFFÉRENT, ne copie jamais un livre existant, ni ses titres ni ses phrases) : ' + o.inspiration.brief : ''}
@@ -132,7 +133,12 @@ Donne aussi pour la couverture et chaque chapitre 2 ou 3 recherches de photo EN 
 JSON : {"title":"titre accrocheur","subtitle":"sous-titre qui promet un résultat","cover_query":"...","intro_title":"...","chapters":[{"title":"...","summary":"de quoi parle le chapitre","image_query":"..."}],"conclusion_title":"..."}`, { json: true });
 }
 
+// Pays visé par chaque langue : un livre inspiré du marché américain doit parler au lecteur français
+const PLACES = { fr: 'France (euros, grammes et litres, °C)', en: 'États-Unis (dollars, cups, ounces, pounds, miles, °F)', de: 'Allemagne (euros, Gramm und Liter, °C)', es: 'Espagne (euros, grammes et litres, °C)', it: 'Italie (euros, grammes et litres, °C)', pt: 'Portugal (euros, grammes et litres, °C)' };
+const localRule = lang => `Lecteurs visés : ${PLACES[lang]}. Utilise la monnaie, les mesures, les prénoms, les magasins et les usages de ce pays. Pour les lois, aides et organismes, cite seulement ceux du pays dont tu es sûr ; sinon reste général.`;
+
 const STYLE = o => `Langue : ${LANGS[o.lang]}. Ton : ${o.tone}. ${o.audience ? 'Public : ' + o.audience + '.' : ''}
+${localRule(o.lang)}
 Écris un vrai contenu utile, concret, avec des exemples, des étapes et des conseils applicables. Pas de remplissage, pas de répétitions.
 Paragraphes de 3 à 6 phrases. Pas de markdown, pas d'astérisques.`;
 
@@ -354,17 +360,18 @@ Privilégie les niches avec une vraie demande et une concurrence encore raisonna
 (demand et competition : notes de 0 à 10)`, 'niches');
 }
 
-export async function inspireFrom(book, extra, mk) {
+export async function inspireFrom(book, extra, mk, lang = MARKETS[mk].lang) {
   const m = MARKETS[mk];
   return ask(`Tu es éditeur. Analyse ce livre concurrent pour en tirer des leçons, PAS pour le copier.
 Livre : ${JSON.stringify(book)}
 ${extra ? 'Informations fournies par l\'utilisateur (sommaire, description, avis ou extraits) :\n"""' + extra.slice(0, 12000) + '"""' : ''}
 Marché : ${m.name}. Objectif : créer un eBook 100 % ORIGINAL qui fait mieux : autre angle, autre structure, autres exemples, autres mots.
-Interdit : reprendre des phrases, des titres de chapitres, des listes ou des exemples du livre analysé.
+Interdit : reprendre ou traduire des phrases, des titres de chapitres, des listes ou des exemples du livre analysé.
+Notre livre sera écrit en ${LANGS[lang]}. ${localRule(lang)}${lang !== m.lang ? ' Adapte l\'idée à ces lecteurs : dis dans "original_angle" ce qui change par rapport au marché d\'origine.' : ''}
 Écris en français. JSON :
 {"audience":"public visé","promise":"promesse principale du livre analysé","why_it_sells":["..."],"weaknesses":["points faibles / reproches"],
 "original_angle":"notre angle différent",
-"new_title":"titre original (dans la langue du marché : ${LANGS[m.lang]})","new_subtitle":"...",
+"new_title":"titre original (en ${LANGS[lang]})","new_subtitle":"...",
 "chapter_plan":["thème de chapitre 1 (original)","..."],
 "intro_dir":"consignes pour l'intro","chapter_dir":"consignes pour les chapitres","conclusion_dir":"consignes pour la conclusion"}`, { json: true });
 }
@@ -381,6 +388,17 @@ Donne aussi "cover" : la même chose pour le sujet du livre entier.
 JSON : {"cover":"...","items":["une chaîne par ligne, même ordre, exactement ${items.length}"]}
 ${JSON.stringify(items)}`, { json: true });
   return { cover: String(r?.cover || ''), items: items.map((_, i) => String(r?.items?.[i] || '')) };
+}
+
+// Traduit une liste de textes ; renvoie une liste de même longueur, dans le même ordre
+export async function translateItems(items, { from, to, adapt, title }) {
+  const r = await ask(`Tu es traducteur littéraire professionnel, de langue maternelle : ${LANGS[to]}. Traduis ces passages de l'eBook "${title}" de ${LANGS[from] || 'la langue d\'origine'} vers : ${LANGS[to]}.
+Le résultat doit se lire comme un livre écrit directement dans cette langue : naturel, fluide, jamais mot à mot. Garde le sens, le ton et la longueur. N'ajoute rien, ne résume rien, ne laisse rien dans la langue d'origine. Les titres doivent rester courts et accrocheurs.
+${adapt ? localRule(to) + ' Convertis les mesures et les températures avec des valeurs justes et arrondies.' : 'Garde les mesures, monnaies et noms d\'origine.'}
+Garde exactement les balises HTML présentes, et laisse chaque <figure data-k="…"></figure> telle quelle. N'ajoute pas de balise ni de markdown.
+JSON : {"items":["exactement ${items.length} textes, dans le même ordre"]}
+${JSON.stringify({ items })}`, { json: true });
+  return Array.isArray(r) ? r : r?.items;
 }
 
 export async function rewriteOriginal(paragraph, lang) {

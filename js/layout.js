@@ -15,7 +15,7 @@ export const LABELS = {
 export const L = p => LABELS[p.lang] || LABELS.fr;
 
 export const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const strip = h => { const d = document.createElement('div'); d.innerHTML = h || ''; return d.textContent.trim(); };
+export const strip = h => { const d = document.createElement('div'); d.innerHTML = h || ''; return d.textContent.trim(); };
 
 /* ---------- éléments ---------- */
 export const textEl = (role, html, x, y, w, h, style = {}) => ({ id: uid(), type: 'text', role, html, x, y, w, h, style });
@@ -192,6 +192,45 @@ function textPages(blocks, project) {
 }
 
 /* ---------- illustrer un livre déjà créé ---------- */
+// Retrouve les paragraphes, titres et images d'une suite de pages de texte
+function parseBlocks(pages) {
+  const blocks = [];
+  for (const p of pages) {
+    const d = document.createElement('div'); d.innerHTML = p.els.find(e => e.role === 'body')?.html || '';
+    for (const n of [...d.childNodes]) {
+      if (n.nodeType === 3) { if (n.textContent.trim()) blocks.push({ t: 'p', x: n.textContent.trim() }); continue; }
+      if (n.nodeType !== 1) continue;
+      const tag = n.tagName.toLowerCase(), last = blocks[blocks.length - 1];
+      const plain = !n.children.length && !n.getAttribute('style');
+      if (tag === 'p' && n.classList.contains('cont') && plain && last?.t === 'p') last.x += ' ' + n.textContent.trim();
+      else if (/^(p|h[1-4])$/.test(tag) && plain) { if (n.textContent.trim()) blocks.push({ t: tag, x: n.textContent.trim() }); }
+      else blocks.push({ t: 'raw', x: n.outerHTML, fig: tag === 'figure' || !!n.querySelector('img') });
+    }
+  }
+  return blocks;
+}
+const isSimple = p => p.els.every(e => e.role === 'body' || e.role === 'pagenum') && p.els.filter(e => e.role === 'body').length === 1;
+// Suites de pages de texte qu'on peut remettre en page ; un grand titre (h2) commence une nouvelle suite
+export function textGroups(project) {
+  const out = []; let cur = null;
+  project.pages.forEach(p => {
+    if (p.role !== 'text' || !isSimple(p)) { cur = null; return; }
+    if (!cur || /^\s*<h2/i.test(p.els.find(e => e.role === 'body').html)) out.push(cur = { pages: [] });
+    cur.pages.push(p);
+  });
+  out.forEach(g => g.blocks = parseBlocks(g.pages));
+  return out;
+}
+// Réduit un peu la taille d'un texte s'il dépasse de sa zone (titres allemands, par exemple)
+export function fitText(el, page, project) {
+  const host = document.createElement('div'); host.className = 'page'; host.style.cssText = 'position:absolute;left:-10000px;top:0;visibility:hidden';
+  for (const [k, v] of Object.entries(pageVars(page, project))) host.style.setProperty(k, v);
+  const d = document.createElement('div'); d.className = 'el text'; d.innerHTML = el.html; host.appendChild(d); document.body.appendChild(host);
+  styleEl(d, el);
+  const start = el.style.fontSize || parseFloat(getComputedStyle(d).fontSize);
+  for (let f = start; (d.scrollHeight > el.h + 2 || d.scrollWidth > el.w + 2) && f > start * 0.6; ) { f -= 1; el.style.fontSize = f; d.style.fontSize = f + 'px'; }
+  host.remove();
+}
 // Découpe les pages de texte de chaque chapitre en blocs, avec les endroits où mettre une image
 export function chapterSpots(project) {
   const out = []; let cur = null;
@@ -203,20 +242,8 @@ export function chapterSpots(project) {
     cur.pages.push(p);
   });
   for (const c of out) {
-    c.simple = c.pages.length > 0 && c.pages.every(p => p.els.every(e => e.role === 'body' || e.role === 'pagenum') && p.els.filter(e => e.role === 'body').length === 1);
-    c.blocks = [];
-    for (const p of c.pages) {
-      const d = document.createElement('div'); d.innerHTML = p.els.find(e => e.role === 'body')?.html || '';
-      for (const n of [...d.childNodes]) {
-        if (n.nodeType === 3) { if (n.textContent.trim()) c.blocks.push({ t: 'p', x: n.textContent.trim() }); continue; }
-        if (n.nodeType !== 1) continue;
-        const tag = n.tagName.toLowerCase(), last = c.blocks[c.blocks.length - 1];
-        const plain = !n.children.length && !n.getAttribute('style');
-        if (tag === 'p' && n.classList.contains('cont') && plain && last?.t === 'p') last.x += ' ' + n.textContent.trim();
-        else if (/^(p|h[1-4])$/.test(tag) && plain) { if (n.textContent.trim()) c.blocks.push({ t: tag, x: n.textContent.trim() }); }
-        else c.blocks.push({ t: 'raw', x: n.outerHTML, fig: tag === 'figure' || !!n.querySelector('img') });
-      }
-    }
+    c.simple = c.pages.length > 0 && c.pages.every(isSimple);
+    c.blocks = parseBlocks(c.pages);
     // un endroit par partie : juste après son premier paragraphe
     c.figs = c.blocks.filter(b => b.fig).length;
     c.spots = [];

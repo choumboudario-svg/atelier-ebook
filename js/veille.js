@@ -1,4 +1,5 @@
-import { MARKETS, analyzeNiche, findNiches, inspireFrom } from './ai.js';
+import { MARKETS, LANGS, analyzeNiche, findNiches, inspireFrom } from './ai.js';
+import { FLAGS, LANG_NAMES } from './translate.js';
 import { hasAI } from './store.js';
 import { esc } from './layout.js';
 import { toast, busy } from './ui.js';
@@ -18,6 +19,11 @@ async function openLibrary(q, mk) {
 const bar = (v, color) => `<div style="background:var(--soft);border-radius:99px;height:10px;width:160px;overflow:hidden;display:inline-block;vertical-align:middle"><i style="display:block;height:100%;width:${Math.max(0, Math.min(10, +v || 0)) * 10}%;background:${color}"></i></div> <b>${esc(v ?? '?')}/10</b>`;
 const list = (title, arr) => arr?.length ? `<div class="card"><h2>${title}</h2><ul style="margin:0;padding-left:18px">${arr.map(x => `<li style="margin:5px 0">${esc(x)}</li>`).join('')}</ul></div>` : '';
 
+// Langue du futur livre : celle choisie, sinon celle du marché
+let chosenLang = '';
+const bookLang = mk => chosenLang || MARKETS[mk].lang;
+const langChips = on => Object.keys(LANGS).map(k => `<button type="button" class="chip ${k === on ? 'on' : ''}" data-lg="${k}">${FLAGS[k]} ${LANG_NAMES[k]}</button>`).join('');
+
 export async function viewVeille(shell, openWizard, init = {}) {
   await shell('veille', `<h1>🔎 Veille concurrentielle</h1>
     <p class="sub">Trouve les niches qui se vendent déjà, regarde ce que font les concurrents, puis crée un eBook original qui fait mieux.</p>
@@ -27,21 +33,27 @@ export async function viewVeille(shell, openWizard, init = {}) {
         <button class="btn primary">🔍 Analyser cette niche</button></form>
       <label class="f">Marché</label>
       <div class="chips" id="vm">${Object.entries(MARKETS).map(([k, m]) => `<button class="chip ${k === (init.mk || 'fr') ? 'on' : ''}" data-v="${k}">${m.flag} ${m.name}</button>`).join('')}</div>
+      <label class="f">Langue de ton livre <small>(tu peux t'inspirer des États-Unis et écrire en français)</small></label>
+      <div class="chips" data-langs>${langChips(bookLang(init.mk || 'fr'))}</div>
       <div class="row" style="margin-top:16px;flex-wrap:wrap"><button class="btn coral" id="vfind">💡 Trouver des niches qui marchent en ce moment</button><span class="muted">(le champ « Niche » sert alors de domaine, ou laisse-le vide)</span></div>
       ${hasAI() ? '' : '<div class="notice">Il faut ta clé IA : <a href="#/reglages">Réglages IA</a>.</div>'}
-      <div class="notice ok" style="margin-bottom:0">✅ <b>On s'inspire, on ne copie pas.</b> L'IA analyse ce qui marche (public, promesse, points faibles) et écrit un livre 100 % nouveau. Copier des pages d'un autre livre est interdit par le droit d'auteur et fait bannir de Kindle.</div>
+      <div class="notice ok" style="margin-bottom:0">✅ <b>On s'inspire, on ne copie pas.</b> L'IA analyse ce qui marche (public, promesse, points faibles) et écrit un livre 100 % nouveau. Copier ou traduire le livre de quelqu'un d'autre est interdit par le droit d'auteur et fait bannir de Kindle.</div>
     </div>
     <div id="vh"></div>
     <div id="vr" class="grid" style="margin-top:22px"></div>`);
   let mk = init.mk || 'fr';
   const $ = s => document.querySelector(s);
-  document.querySelectorAll('#vm .chip').forEach(b => b.onclick = () => { mk = b.dataset.v; document.querySelectorAll('#vm .chip').forEach(x => x.classList.toggle('on', x === b)); });
+  const syncLang = () => document.querySelectorAll('[data-lg]').forEach(x => x.classList.toggle('on', x.dataset.lg === bookLang(mk)));
+  const bindLang = root => root.querySelectorAll('[data-lg]').forEach(b => b.onclick = () => { chosenLang = b.dataset.lg; syncLang(); });
+  const setMarket = k => { mk = k; document.querySelectorAll('#vm .chip').forEach(c => c.classList.toggle('on', c.dataset.v === k)); syncLang(); };
+  bindLang(document);
+  document.querySelectorAll('#vm .chip').forEach(b => b.onclick = () => setMarket(b.dataset.v));
   const out = $('#vr');
 
   function drawHistory() {
     const h = history();
     $('#vh').innerHTML = h.length ? `<div class="row" style="flex-wrap:wrap;margin-top:14px"><span class="muted">Recherches récentes :</span>${h.slice(0, 8).map((x, i) => `<button class="chip" data-h="${i}">${MARKETS[x.mk]?.flag || ''} ${esc(x.q || 'Niches du moment')}</button>`).join('')}</div>` : '';
-    $('#vh').querySelectorAll('[data-h]').forEach(b => b.onclick = () => { const x = h[b.dataset.h]; mk = x.mk; document.querySelectorAll('#vm .chip').forEach(c => c.classList.toggle('on', c.dataset.v === mk)); $('#vq').value = x.q || ''; x.kind === 'niche' ? drawNiche(x.q, x.res, x.ol) : drawFind(x.res); });
+    $('#vh').querySelectorAll('[data-h]').forEach(b => b.onclick = () => { const x = h[b.dataset.h]; setMarket(x.mk); $('#vq').value = x.q || ''; x.kind === 'niche' ? drawNiche(x.q, x.res, x.ol) : drawFind(x.res); });
   }
   drawHistory();
 
@@ -86,7 +98,8 @@ export async function viewVeille(shell, openWizard, init = {}) {
         <span class="chip" style="background:${vcol};color:#fff;border:0">Niche ${esc(d.verdict || '?')}</span></div>
         <div style="margin:14px 0;display:grid;gap:6px"><div>Demande ${bar(d.demand, '#0f766e')}</div><div>Concurrence ${bar(d.competition, '#ff6b4a')}</div><div>Prix habituel : <b>${esc(d.price_range || 'inconnu')}</b></div>
         ${ol ? `<div>Livres référencés (Open Library) : <b>${ol.total.toLocaleString('fr-FR')}</b> · parus ces 3 dernières années : <b>${ol.recent.length}${ol.recent.length >= 12 ? '+' : ''}</b></div>` : ''}</div>
-        <p style="margin:0">${esc(d.summary || '')}</p></div>
+        <p style="margin:0">${esc(d.summary || '')}</p>
+        <div class="row" style="flex-wrap:wrap;margin-top:14px"><span class="muted">Vérifier la même niche ailleurs :</span>${Object.entries(MARKETS).filter(([k]) => k !== mk).map(([k, m]) => `<button class="btn small ghost" data-mk="${k}">${m.flag} ${m.name}</button>`).join('')}</div></div>
       ${d.bestsellers?.length ? `<div class="card"><h2>🏆 Livres qui se vendent</h2><div class="grid">${d.bestsellers.map((b, i) => `<div class="row" style="justify-content:space-between;border-bottom:1px solid var(--line);padding-bottom:10px;align-items:flex-start">
         <div><b>${esc(b.title)}</b> <span class="muted">— ${esc(b.author || '')}</span><br><small class="muted">${esc(b.signal || '')}</small><br><small>${esc(b.why || '')}</small></div>
         <button class="btn small ghost" data-b="${i}">✨ S'inspirer</button></div>`).join('')}</div></div>` : ''}
@@ -100,13 +113,14 @@ export async function viewVeille(shell, openWizard, init = {}) {
         <div class="name" title="${esc(b.title)}">${esc(b.title)}</div><div class="date">${esc((b.author_name || [])[0] || '')} · ${b.first_publish_year || ''}${b.ratings_count ? ' · ★' + (+b.ratings_average).toFixed(1) + ' (' + b.ratings_count + ')' : ''}</div>
         <div class="acts"><button class="btn small ghost" data-o="${i}">✨ S'inspirer</button></div></div>`).join('')}</div></div>` : ''}
       ${sourcesHtml(res)}`;
+    out.querySelectorAll('[data-mk]').forEach(b => b.onclick = () => { $('#vq').value = q; setMarket(b.dataset.mk); $('#vf').requestSubmit(); });
     const olList = ol ? [...ol.recent, ...ol.popular].slice(0, 12) : [];
     out.querySelectorAll('[data-b]').forEach(b => b.onclick = () => inspire({ title: d.bestsellers[b.dataset.b].title, author: d.bestsellers[b.dataset.b].author, why_it_sells: d.bestsellers[b.dataset.b].why, niche: q }, d));
     out.querySelectorAll('[data-o]').forEach(b => { const x = olList[b.dataset.o]; b.onclick = () => inspire({ title: x.title, author: (x.author_name || [])[0], year: x.first_publish_year, pages: x.number_of_pages_median, niche: q }, d); });
     out.querySelectorAll('[data-s]').forEach(b => b.onclick = () => { $('#vq').value = d.subniches[b.dataset.s].name; $('#vf').requestSubmit(); });
     out.querySelectorAll('[data-i]').forEach(b => b.onclick = () => {
       const x = d.ideas[b.dataset.i];
-      openWizard({ subject: x.title.slice(0, 150), audience: x.audience || '', lang: MARKETS[mk].lang, chapterDir: `Angle original : ${x.angle || ''}. Réponds aux attentes des lecteurs : ${(d.reader_pains || []).join(' ; ')}. Évite les défauts des livres existants : ${(d.complaints || []).join(' ; ')}.`, inspiration: { brief: `Niche « ${q} ». Angle : ${x.angle}. Manques du marché : ${(d.gaps || []).join(' ; ')}` } });
+      openWizard({ subject: x.title.slice(0, 150), audience: x.audience || '', lang: bookLang(mk), chapterDir: `Angle original : ${x.angle || ''}. Réponds aux attentes des lecteurs : ${(d.reader_pains || []).join(' ; ')}. Évite les défauts des livres existants : ${(d.complaints || []).join(' ; ')}.`, inspiration: { brief: `Niche « ${q} ». Angle : ${x.angle}. Manques du marché : ${(d.gaps || []).join(' ; ')}` } });
     });
     out.scrollIntoView({ behavior: 'smooth' });
   }
@@ -114,17 +128,19 @@ export async function viewVeille(shell, openWizard, init = {}) {
   function inspire(book, niche) {
     const bg = document.createElement('div'); bg.className = 'modalbg';
     bg.innerHTML = `<div class="modal" style="max-width:760px"><header><div><h2>✨ S'inspirer de « ${esc(book.title)} »</h2><div class="dots">${esc(book.author || '')}</div></div><button class="btn small ghost" id="ix">✕</button></header>
+      <label class="f">Langue de ton livre</label><div class="chips">${langChips(bookLang(mk))}</div>
       <label class="f">Ajoute ce que tu sais du livre <small>(facultatif mais conseillé)</small></label>
       <textarea class="in" id="iex" style="min-height:150px" placeholder="Colle ici la description Amazon, le sommaire, des avis de lecteurs (surtout les avis négatifs), ou quelques extraits."></textarea>
       <p class="muted" style="font-size:12px">Ces textes servent seulement à l'analyse et au contrôle d'originalité. Ils ne sont jamais recopiés dans ton livre.</p>
       <div style="text-align:center"><button class="btn primary big" id="igo">Analyser et proposer un livre original</button></div><div id="ires"></div></div>`;
     document.body.appendChild(bg);
+    bindLang(bg);
     bg.querySelector('#ix').onclick = () => bg.remove();
     bg.querySelector('#igo').onclick = async () => {
       const extra = bg.querySelector('#iex').value.trim();
-      const done = busy('Analyse du livre…');
+      const done = busy('Analyse du livre…'), lang = bookLang(mk);
       try {
-        const a = await inspireFrom({ ...book, niche_context: { pains: niche?.reader_pains, complaints: niche?.complaints, gaps: niche?.gaps } }, extra, mk);
+        const a = await inspireFrom({ ...book, niche_context: { pains: niche?.reader_pains, complaints: niche?.complaints, gaps: niche?.gaps } }, extra, mk, lang);
         bg.querySelector('#ires').innerHTML = `<div class="grid" style="margin-top:18px">
           <div class="card"><h2>Ce qu'on apprend</h2><p><b>Public :</b> ${esc(a.audience)}<br><b>Promesse :</b> ${esc(a.promise)}</p>
           <b>Pourquoi il se vend</b><ul>${(a.why_it_sells || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul><b>Points faibles</b><ul>${(a.weaknesses || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>
@@ -134,7 +150,7 @@ export async function viewVeille(shell, openWizard, init = {}) {
         bg.querySelector('#icr').onclick = () => {
           bg.remove();
           openWizard({
-            subject: (a.new_title || book.title).slice(0, 150), audience: a.audience || '', lang: MARKETS[mk].lang,
+            subject: (a.new_title || book.title).slice(0, 150), audience: a.audience || '', lang,
             introDir: a.intro_dir || '', conclusionDir: a.conclusion_dir || '',
             chapterDir: `${a.chapter_dir || ''} Plan conseillé : ${(a.chapter_plan || []).join(' ; ')}.`,
             inspiration: { brief: `Angle original : ${a.original_angle}. Points faibles du concurrent à corriger : ${(a.weaknesses || []).join(' ; ')}. Ne reprends rien du livre « ${book.title} ».`, source: extra, sourceTitle: book.title }

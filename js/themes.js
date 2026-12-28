@@ -35,7 +35,7 @@ async function searchWikimedia(q, page = 1, shape = '') {
       id: 'wm' + p.pageid,
       thumb: ii.thumburl.replace(/\/1280px-/, '/330px-'),
       full: ii.thumburl,
-      credit: { title: stripTags(m.ObjectName?.value) || p.title.replace(/^File:/, ''), creator: stripTags(m.Artist?.value) || 'Wikimedia Commons', license: lic, url: ii.descriptionurl || '' }
+      credit: { title: stripTags(m.ObjectName?.value) || p.title.replace(/^File:/, ''), creator: stripTags(m.Artist?.value).slice(0, 80) || 'Wikimedia Commons', license: lic, url: ii.descriptionurl || '' }
     });
   }
   return out;
